@@ -13,7 +13,7 @@ The gateway accepts only two kinds of access:
 | Hermes or OpenCode on the shared Docker network | `http://chatgpt-web-bridge:17842/compat/v1` | Shared compatibility bearer token |
 | Hermes or OpenCode directly on Unraid | `http://127.0.0.1:17842/compat/v1` | Shared compatibility bearer token |
 | OpenCode or Hermes on your tailnet | `https://<unraid-name>.<tailnet>.ts.net:8443/compat/v1` | Tailscale Serve and compatibility bearer token |
-| OpenCode on another machine | `http://127.0.0.1:17842/compat/v1` after SSH forwarding | SSH and compatibility bearer token |
+| Hermes or OpenCode on another machine | `http://127.0.0.1:17842/compat/v1` after SSH forwarding | SSH and compatibility bearer token |
 | Codex on another machine | `http://127.0.0.1:17841/v1` through its own relay | Tailscale HTTPS or SSH, separate gateway token, and existing Codex login |
 
 Do **not** forward either port to the public internet. A compatibility
@@ -94,7 +94,7 @@ and made the GitHub package public. If the image is not available yet, use the
    `http://chatgpt-web-bridge:17842/compat/v1`. Do not select Host, br0, or
    any network that puts the container directly on your LAN. Leave the
    loopback-only port binding intact. Select **Apply**.
-4. Configure your clients with the [provider examples](hermes-opencode.md) and
+4. Configure your clients with the [provider examples](hermes-opencode.md#connect-to-the-unraid-bridge) and
    try a real prompt. Remote clients still need [private Tailscale HTTPS or
    SSH](#tailscale-https-optional). To sign in again, stop the running bridge
    before running the temporary browser command, then start it from the Docker tab.
@@ -170,7 +170,7 @@ listing or deploy a container. It does not automatically run after syncing upstr
 For Hermes and OpenCode containers, use the existing trusted user-defined
 bridge network or add both containers to `agent-net`. Configure that network in
 their templates or Compose files so recreation does not lose it. A host-network
-container uses Unraid's loopback address instead. See the [client configs](hermes-opencode.md)
+container uses Unraid's loopback address instead. See the [client configs](hermes-opencode.md#connect-to-the-unraid-bridge)
 for exact provider fields.
 
 ## Tailscale HTTPS (optional)
@@ -227,7 +227,7 @@ configuration after a host reboot or plugin update. For more detail, see
 
 ## Other machines
 
-### OpenCode
+### Hermes Agent and OpenCode
 
 Keep the SSH session open while using the provider:
 
