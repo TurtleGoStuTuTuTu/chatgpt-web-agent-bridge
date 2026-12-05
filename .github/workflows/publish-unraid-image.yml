@@ -40,7 +40,8 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
-          docker push "${image}:${GITHUB_SHA}"
+          # The template consumes one runnable Linux image; publish its manifest directly.
+          docker push --platform linux/amd64 "${image}:${GITHUB_SHA}"
           docker tag "${image}:${GITHUB_SHA}" "${image}:stable"
-          docker push "${image}:stable"
+          docker push --platform linux/amd64 "${image}:stable"
           printf 'Published %s and %s.\n' "${image}:${GITHUB_SHA}" "${image}:stable" >> "$GITHUB_STEP_SUMMARY"
