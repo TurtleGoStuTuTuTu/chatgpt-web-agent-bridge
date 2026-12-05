@@ -19,6 +19,7 @@ import {
 } from "./adapters/chatgpt-web/environment";
 import { assertComposerPredictionFits, configureComposerPrediction } from "./composer-predictions";
 import { rememberCompactionContinuation } from "./adapters/chatgpt-web/compaction-continuation";
+import { chatCompatRequest } from "./chat-completions-compat";
 import { bridgeToResponsesSSE, buildResponseJSON, formatErrorResponse } from "./bridge";
 import type { AppConfig } from "./config";
 import { providerConfig } from "./config";
@@ -53,7 +54,7 @@ import type { CodexProviderConfig } from "./types";
 import type { ProviderAdapter } from "./adapters/base";
 import { VERSION } from "./version";
 
-type HttpTrackedEndpoint = "models" | "responses" | "compact" | "search" | "unspecified" | NativeImageEndpoint;
+type HttpTrackedEndpoint = "chat_completions" | "models" | "responses" | "compact" | "search" | "unspecified" | NativeImageEndpoint;
 
 export interface NativeCodexTurnIdentity {
   threadId: string;
@@ -1174,6 +1175,14 @@ export function startServer(
         }
         setTimeout(shutdown, 0);
         return Response.json({ status: "ok", accepting_turns: false, ...current });
+      }
+      if (url.pathname.startsWith("/compat/v1/")) {
+        if (draining) return formatErrorResponse(503, "server_error", "codex-chatgpt-web is draining for a requested service operation");
+        return httpTurns.track(signal => chatCompatRequest(
+          new Request(req, { signal }),
+          config,
+          (request, compatConfig) => responseRequest(request, compatConfig, dependencies.adapterFactory, { rememberState: false }),
+        ), req.signal, process.platform, "chat_completions");
       }
       if (req.method === "GET" && url.pathname === "/v1/models") {
         if (draining) {
