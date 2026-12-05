@@ -6,6 +6,8 @@ This is an experimental, unofficial integration. ChatGPT still runs online and a
 
 ## Get started
 
+Already installed? [Update your Unraid container](docs/unraid.md#update-an-existing-unraid-container).
+
 1. Start with the [Unraid Docker guide](docs/unraid.md). Use the native Unraid template and a prebuilt image when available, or follow the source-build option.
 2. Use the [Hermes and OpenCode configuration examples](docs/hermes-opencode.md#connect-to-the-unraid-bridge) to add the bridge without changing your default model. If the client and bridge share a trusted custom Docker network on Unraid, use `http://chatgpt-web-bridge:17842/compat/v1`. The template does not expose the API on your LAN IP.
 3. Test a simple prompt, then a read-only tool call in a disposable workspace. For Codex on another machine, follow the [Codex CLI relay instructions](docs/unraid.md#codex-cli).
