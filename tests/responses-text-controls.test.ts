@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { ChatGptWebAdapterError } from "../src/adapters/chatgpt-web/adapter-error";
-import { ChatGptBrowserWorker, type BrowserTurn } from "../src/adapters/chatgpt-web/browser-worker";
+import { ChatGptBrowserWorker, chatGptFinalAnswerBuffer, type BrowserTurn } from "../src/adapters/chatgpt-web/browser-worker";
 import { createChatGptWebAdapter } from "../src/adapters/chatgpt-web/index";
 import { CHATGPT_WEB_MODEL_ID } from "../src/adapters/chatgpt-web/model";
 import { createChatGptStructuredOutputValidator } from "../src/adapters/chatgpt-web/output-validation";
@@ -66,7 +66,7 @@ test("invalid strict schema fails before browser execution and compaction ignore
 });
 
 
-async function runStrictAdapterAnswer(answer: string, compat = false): Promise<AdapterEvent[]> {
+async function runStrictAdapterAnswer(answer: string, compat = false, asBrowserParagraph = false): Promise<AdapterEvent[]> {
   const nonce = `${Date.now()}-${Math.random()}`;
   const threadId = `thread_structured_${nonce}`;
   const turnId = `turn_structured_${nonce}`;
@@ -94,7 +94,13 @@ async function runStrictAdapterAnswer(answer: string, compat = false): Promise<A
     request._clientChatCompletions = true;
     request.options.outputFormat!.schema = {
       type: "object", required: ["answer", "calls"], additionalProperties: false,
-      properties: { answer: { type: "string" }, calls: { type: "array", maxItems: 0 } },
+      properties: {
+        answer: { type: "string" },
+        calls: { type: "array", maxItems: 1, items: {
+          type: "object", required: ["name", "arguments"], additionalProperties: false,
+          properties: { name: { const: "read_test_status" }, arguments: { type: "object" } },
+        } },
+      },
     };
   }
   const raw = request._rawBody as {
@@ -117,6 +123,15 @@ async function runStrictAdapterAnswer(answer: string, compat = false): Promise<A
     if (compat) {
       expect(prepared.text.indexOf("Put the user-requested reply inside the answer string"))
         .toBeGreaterThan(prepared.text.indexOf("</codex_context_json>"));
+    }
+    if (asBrowserParagraph) {
+      const buffer = chatGptFinalAnswerBuffer(turn);
+      const htmlText = answer.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+      const delta = buffer.observe([{ key: "answer", tag: "p", html: "<p>" + htmlText + "</p>", text: answer, streamable: false }]);
+      if (delta) turn.onTextDelta(delta);
+      const final = buffer.finish();
+      if (final.delta) turn.onTextDelta(final.delta);
+      return final.markdown;
     }
     const cut = Math.max(1, Math.floor(answer.length / 2));
     turn.onTextDelta(answer.slice(0, cut));
@@ -169,4 +184,25 @@ test("compatibility validates a whole fenced reply but still rejects prose or in
   }
   expect((await runStrictAdapterAnswer(fence + "json\n{\"ok\":true}\n" + fence)).at(-1))
     .toMatchObject({ type: "error", code: "structured_output_validation_failed" });
+});
+
+test("browser paragraph extraction preserves tool JSON arrays, identifiers and literal backslashes", async () => {
+  const answer = JSON.stringify({
+    answer: "",
+    calls: [{ name: "read_test_status", arguments: { path: "C:\\work\\test_file.txt", filter: "[a_b]" } }],
+  });
+  // Demonstrate the old Markdown path would corrupt this exact response.
+  const oldPath = chatGptFinalAnswerBuffer({});
+  oldPath.observe([{ key: "answer", tag: "p", html: "<p>" + answer + "</p>", text: answer, streamable: false }]);
+  expect(() => JSON.parse(oldPath.finish().markdown)).toThrow();
+
+  const events = await runStrictAdapterAnswer(answer, true, true);
+  expect(events.filter(event => event.type === "text_delta" && event.phase === "final_answer")).toEqual([
+    { type: "text_delta", text: answer, phase: "final_answer" },
+  ]);
+  expect(events.at(-1)).toMatchObject({ type: "done" });
+  const malformed = await runStrictAdapterAnswer("Here is the result: " + answer, true, true);
+  expect(malformed.at(-1)).toMatchObject({ type: "error", code: "structured_output_validation_failed" });
+  const unknownTool = await runStrictAdapterAnswer(answer.replace("read_test_status", "other_tool"), true, true);
+  expect(unknownTool.at(-1)).toMatchObject({ type: "error", code: "structured_output_validation_failed" });
 });

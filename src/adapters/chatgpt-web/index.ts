@@ -731,6 +731,9 @@ export function createChatGptWebAdapter(
         reasoning: parsed.options.reasoning,
         ...(parsed._chatgptModelFamily ? { modelFamily: parsed._chatgptModelFamily } : {}),
         capabilities: turnCapabilities,
+        literalClientToolReply: parsed._clientChatCompletions === true
+          && parsed.options.outputFormat?.strict === true
+          && parsed.options.outputFormat.name === "client_tool_reply",
         prepare: transactionId => prepareWith(checkpointInput.parsed, transactionId),
         ...(resumeInput ? { prepareResume: (transactionId?: string) => prepareWith(resumeInput, transactionId) } : {}),
         ...(retainConversation ? { retainConversation: true, conversationKey } : {}),
