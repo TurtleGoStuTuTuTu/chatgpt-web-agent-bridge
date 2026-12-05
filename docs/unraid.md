@@ -25,6 +25,8 @@ on the same L2 network. Check your Docker version; on older engines put
 the host behind appropriate firewall or network isolation before enabling
 the temporary VNC service. See [Docker's publishing documentation](https://docs.docker.com/engine/network/port-publishing/).
 
+See the README's [Docker image environment variables](../README.md#docker-image-environment-variables) for supported container, Compose, and host helper settings.
+
 ## Quick install: native Unraid template
 
 The template uses a prebuilt Linux x86-64 image, so there is no checkout, Compose
