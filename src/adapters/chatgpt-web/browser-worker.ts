@@ -4033,9 +4033,15 @@ export class ChatGptBrowserWorker {
         .filter(candidate => {
           if (!root.hasAttribute("data-turn-key") && !candidate.hasAttribute("data-markdown-text-style")) return true;
           const unit = candidate.closest("[data-content-search-unit-key]");
-          return unit ? Array.from(unit.children)
-            .some(child => child.getAttribute("data-conversation-role") === "assistant")
-            : activityContainers.some(container => container.contains(candidate));
+          if (!unit) return activityContainers.some(container => container.contains(candidate));
+          // Grouped turns can place a role marker beside the Markdown wrapper rather
+          // than on its ancestor. The alternate renderer uses the legacy author-role
+          // attribute on that direct marker. Never borrow roles from nested units.
+          const roles = Array.from(unit.children)
+            .filter(child => !child.hasAttribute("data-content-search-unit-key"))
+            .flatMap(child => [child.getAttribute("data-conversation-role"), child.getAttribute("data-message-author-role")])
+            .filter(role => role !== null);
+          return roles.length > 0 && roles.every(role => role === "assistant");
         })
         .filter(candidate => !candidate.parentElement?.closest(answerRootSelector))
         .filter(renderedInDom);

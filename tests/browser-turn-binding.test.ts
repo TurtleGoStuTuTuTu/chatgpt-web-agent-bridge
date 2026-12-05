@@ -427,3 +427,28 @@ test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("binds captured Activity befo
     }
   } finally { await browser.close(); server.stop(true); }
 }, 15_000);
+
+test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("grouped turns read a finished assistant message with the legacy role marker, never the user unit", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHATGPT_DOM_TEST_BROWSER, headless: true });
+  try {
+    const page = await browser.newPage();
+    const worker = Object.create(ChatGptBrowserWorker.prototype) as any;
+    await page.setContent(`
+      <div data-turn-key="current">
+        <div data-content-search-unit-key="user"><chatgpt-role data-message-author-role="user"></chatgpt-role>
+          <div class="markdown">user prompt</div></div>
+        <div data-content-search-unit-key="conflict">
+          <chatgpt-role data-conversation-role="user" data-message-author-role="assistant"></chatgpt-role>
+          <div class="markdown">conflicting role</div></div>
+        <div data-content-search-unit-key="answer">
+          <chatgpt-role data-message-author-role="assistant"></chatgpt-role>
+          <div><div><div class="markdown"><p>Finished answer.</p></div></div></div></div>
+        <div class="turn-action-controls"><button>Copy</button></div>
+      </div>
+      <div data-turn-key="other"><div class="markdown">unrelated turn</div></div>`);
+    const snapshot = await worker.responseDomSnapshot(page.locator('[data-turn-key="current"]'));
+    expect(snapshot.visibleText).toBe("Finished answer.");
+    expect(snapshot.completionActionVisible).toBeTrue();
+    expect(snapshot.markdownSegments.map((segment: { text: string }) => segment.text)).toEqual(["Finished answer."]);
+  } finally { await browser.close(); }
+}, 15_000);
