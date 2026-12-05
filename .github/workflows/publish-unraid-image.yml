@@ -1,0 +1,46 @@
+name: Publish Unraid image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-unraid-image
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # Publishing is manual and restricted to the fork's reviewed default branch.
+    if: github.event.repository.fork && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and smoke-test the image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker build --pull --platform linux/amd64 \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "${image}:${GITHUB_SHA}" .
+          timeout --kill-after=10s 3m docker run --rm --init --network none --cap-drop ALL \
+            --security-opt no-new-privileges:true --shm-size 1g \
+            --entrypoint xvfb-run "${image}:${GITHUB_SHA}" -a bun /app/deploy/docker-smoke.ts
+      - name: Publish commit and stable tags
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker push "${image}:${GITHUB_SHA}"
+          docker tag "${image}:${GITHUB_SHA}" "${image}:stable"
+          docker push "${image}:stable"
+          printf 'Published %s and %s.\n' "${image}:${GITHUB_SHA}" "${image}:stable" >> "$GITHUB_STEP_SUMMARY"

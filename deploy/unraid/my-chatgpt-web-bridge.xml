@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Container version="2">
+  <Name>chatgpt-web-bridge</Name>
+  <Repository>ghcr.io/turtlegostutututu/chatgpt-web-agent-bridge:stable</Repository>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Registry>https://github.com/TurtleGoStuTuTuTu/chatgpt-web-agent-bridge/pkgs/container/chatgpt-web-agent-bridge</Registry>
+  <Project>https://github.com/TurtleGoStuTuTuTu/chatgpt-web-agent-bridge</Project>
+  <Overview>Unofficial bridge for Hermes Agent, OpenCode, and Codex. Complete the one-time browser login before installing. Use Docker Engine 28 or newer, and keep both the appdata and API private.</Overview>
+  <Category>Tools:</Category>
+  <ExtraParams>--user=1000:1000 --init --cap-drop=ALL --security-opt=no-new-privileges:true --shm-size=1g --publish=127.0.0.1:17842:17842</ExtraParams>
+  <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/chatgpt-web-bridge" Mode="rw" Description="Private signed-in Chromium profile. Use the same path used during browser setup." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/chatgpt-web-bridge</Config>
+  <Config Name="Browser home" Target="HOME" Default="/data" Mode="" Description="Keep the browser home in the persistent appdata directory." Type="Variable" Display="advanced" Required="true" Mask="false">/data</Config>
+  <Config Name="Hermes and OpenCode token" Target="CHATGPT_WEB_COMPAT_TOKEN" Default="" Mode="" Description="Paste a unique random bearer token. Treat this like a password." Type="Variable" Display="always" Required="true" Mask="true"></Config>
+  <Config Name="Codex token (optional)" Target="CHATGPT_WEB_CODEX_TOKEN" Default="" Mode="" Description="Use a different random bearer token for the Codex relay. Blank disables Codex." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+</Container>
