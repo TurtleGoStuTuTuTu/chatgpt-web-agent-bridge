@@ -6,7 +6,7 @@ This is an experimental, unofficial integration. ChatGPT still runs online and a
 
 ## Get started
 
-1. Start with the [Unraid Docker guide](docs/unraid.md). It covers the source build, one-time interactive browser sign-in, persistent appdata, and private network access.
+1. Start with the [Unraid Docker guide](docs/unraid.md). Use the native Unraid template and a prebuilt image when available, or follow the source-build option.
 2. Use the [Hermes and OpenCode configuration examples](docs/hermes-opencode.md) to add the bridge without changing your default model.
 3. Test a simple prompt, then a read-only tool call in a disposable workspace. For Codex on another machine, follow the [Codex CLI relay instructions](docs/unraid.md#codex-cli).
 

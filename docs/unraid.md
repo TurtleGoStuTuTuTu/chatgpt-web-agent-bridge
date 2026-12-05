@@ -1,6 +1,6 @@
 # Host the bridge and browser on Unraid
 
-This is an experimental, source-build deployment. It runs the signed-in
+This is an experimental Docker deployment. It runs the signed-in
 Chromium browser and the Bun bridge together in Docker. It does **not** need
 your Mac, a desktop launcher, an OpenAI tunnel, or Codex installed in the
 container. ChatGPT inference still happens online. Browser automation can
@@ -25,7 +25,95 @@ on the same L2 network. Check your Docker version; on older engines put
 the host behind appropriate firewall or network isolation before enabling
 the temporary VNC service. See [Docker's publishing documentation](https://docs.docker.com/engine/network/port-publishing/).
 
-## Unraid setup
+## Quick install: native Unraid template
+
+The template uses a prebuilt Linux x86-64 image, so there is no checkout, Compose
+plugin, or build on Unraid. This route requires Docker Engine 28 or newer for safe
+loopback publishing. It is available once the maintainer has published the image
+and made the GitHub package public. If the image is not available yet, use the
+[source-build instructions](#source-build-with-docker-compose) below.
+
+1. On Unraid, open the web terminal and check `docker version --format '{{.Server.Version}}'`.
+   If you are migrating from Compose, stop the existing bridge first, reuse its
+   appdata and tokens, and skip browser login if its session still works. Do not
+   run two containers against the same profile. The template uses UID/GID
+   `1000:1000`; use the same user as your existing profile or keep using Compose.
+2. For a fresh install, prepare appdata and start the temporary browser:
+
+   ```sh
+   (
+     set -eu
+     image=ghcr.io/turtlegostutututu/chatgpt-web-agent-bridge:stable
+     data=/mnt/user/appdata/chatgpt-web-bridge
+     version="$(docker version --format '{{.Server.Version}}')"
+     major="${version%%.*}"
+     case "$major" in
+       ''|*[!0-9]*) echo "Cannot determine Docker Engine version." >&2; exit 1 ;;
+     esac
+     [ "$major" -ge 28 ] || { echo "Upgrade to Docker Engine 28 or newer." >&2; exit 1; }
+     [ -d "$data" ] || install -d -m 0700 -o 1000 -g 1000 "$data"
+     docker pull "$image"
+     VNC_PASSWORD="$(openssl rand -hex 4)"
+     export VNC_PASSWORD
+     printf 'Temporary VNC password: %s\n' "$VNC_PASSWORD"
+     docker run --rm --name chatgpt-web-bridge-login --init \
+       --user=1000:1000 --cap-drop=ALL --security-opt=no-new-privileges:true --shm-size=1g \
+       --publish=127.0.0.1:5900:5900 --volume "$data:/data" \
+       --env HOME=/data --env VNC_PASSWORD "$image" login
+   )
+   ```
+
+   From your workstation, run `ssh -N -L 5900:127.0.0.1:5900 USER@UNRAID`.
+   Connect your VNC client to `127.0.0.1:5900` with the temporary password,
+   sign in to ChatGPT, then quit Chromium from its menu. Leave the terminal
+   open until the login command finishes verifying the session and exits.
+   VNC is not part of the template and does not stay running.
+3. Install the template from your Unraid terminal:
+
+   ```sh
+   (
+     set -eu
+     template=/boot/config/plugins/dockerMan/templates-user/my-chatgpt-web-bridge.xml
+     [ ! -e "$template" ] || { echo "A template is already installed."; exit 0; }
+     tmp="$(mktemp)"
+     trap 'rm -f "$tmp"' EXIT
+     curl --fail --show-error --silent --location --output "$tmp" \
+       https://raw.githubusercontent.com/TurtleGoStuTuTuTu/chatgpt-web-agent-bridge/main/deploy/unraid/my-chatgpt-web-bridge.xml
+     set -C
+     cat "$tmp" > "$template"
+   )
+   ```
+
+   In the WebGUI, open **Docker → Add Container**, then pick
+   **chatgpt-web-bridge** from the user templates. Keep the same appdata path.
+   Paste a token from `openssl rand -hex 32` into **Hermes and OpenCode token**.
+   If you use Codex, generate a second token for **Codex token**; otherwise
+   leave it empty. Treat Unraid flash backups as sensitive because they can
+   contain saved template values. If Hermes and OpenCode are already on a trusted
+   user-defined Docker bridge network, select that same network so they can use
+   `http://chatgpt-web-bridge:17842/compat/v1`. Do not select Host, br0, or
+   any network that puts the container directly on your LAN. Leave the
+   loopback-only port binding intact. Select **Apply**.
+4. Configure your clients with the [provider examples](hermes-opencode.md) and
+   try a real prompt. Remote clients still need [private Tailscale HTTPS or
+   SSH](#tailscale-https-optional). To sign in again, stop the running bridge
+   before running the temporary browser command, then start it from the Docker tab.
+
+Unraid can check for updates to the `stable` image without rebuilding.
+Apply updates manually. To stay on an exact build or roll back, set the
+template's **Repository** field to the image's full commit tag instead of
+`:stable`. Keep the same appdata and tokens.
+
+### Maintainer: publish the image
+
+After merging and reviewing changes, manually run **Publish Unraid image** on
+the fork's default branch. It smoke-tests the image before publishing the
+commit tag and moving `stable`. On the first publication, the maintainer must
+[make the GHCR package public](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+before an anonymous Unraid pull will work. This does not publish an Apps
+listing or deploy a container. It does not automatically run after syncing upstream.
+
+## Source build with Docker Compose
 
 1. Install or enable Docker Compose v2 (Unraid does not include Compose
    natively), then clone your fork on Unraid. Run the commands below from
@@ -103,9 +191,17 @@ proxies to that loopback address over private tailnet HTTPS.
    sh deploy/tailscale-serve.sh up
    ```
 
+   For the native template, download [the helper](../deploy/tailscale-serve.sh)
+   to Unraid and run it with `BRIDGE_CONTAINER_NAME=chatgpt-web-bridge` set
+   for each call, for example:
+
+   ```sh
+   BRIDGE_CONTAINER_NAME=chatgpt-web-bridge sh tailscale-serve.sh up
+   ```
+
    Port `8443` is the default; the helper refuses to take over an existing
    Serve or Funnel listener. Set `TAILSCALE_BRIDGE_PORT` for another HTTPS port
-   if needed. The helper requires the running Compose bridge container for
+   if needed. The helper requires the running bridge container for
    reading the Serve status. It starts **Serve**, never Funnel. Do not expose
    the API or browser login with Funnel.
 3. Copy the HTTPS URL printed by Serve. In your Tailscale access rules, allow
@@ -124,7 +220,7 @@ proxies to that loopback address over private tailnet HTTPS.
    shown below. Local containers can keep their direct Docker-network URL.
 
 To turn it off, run `sh deploy/tailscale-serve.sh down` while the bridge
-container is running, with the same port choice. This only removes the dedicated
+container is running, with the same port and container name settings. This only removes the dedicated
 bridge mapping. Verify that `tailscale serve status` still shows the expected
 configuration after a host reboot or plugin update. For more detail, see
 [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve).
@@ -178,8 +274,9 @@ the relay, or change the relay port and use the matching CLI option.
    workflow changes. Review the changes and require passing checks before
    merging; a PR created by the built-in token may require manual approval
    or a manual CI run. Do not auto-merge or deploy this branch.
-3. After merging and reviewing, on Unraid run `git pull --ff-only` and
-   `docker compose up -d --build chatgpt-web-bridge`. Keep the prior Git SHA
+3. After merging and reviewing, publish a new image for template installs and
+   apply the update from Unraid. For source builds, run `git pull --ff-only`
+   and `docker compose up -d --build chatgpt-web-bridge`. Keep the prior Git SHA
    and image available for rollback. Review upstream changes that affect
    login, authorization, and browser access before rebuilding.
 
