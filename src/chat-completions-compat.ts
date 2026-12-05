@@ -192,10 +192,17 @@ function chatUsage(response: Obj) {
 async function consume(reader: ReadableStreamDefaultReader<Uint8Array>, options: Converted,
   onText?: (text: string) => void, onHeartbeat?: () => void) {
   let collected = "";
+  const commentaryItems = new Set<string>();
   let terminal: Obj | undefined;
   let finish = "stop";
   for await (const event of events(reader)) {
-    if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
+    if (event.type === "response.output_item.added" && object(event.item)
+      && event.item.type === "message" && event.item.phase === "commentary" && typeof event.item.id === "string") {
+      commentaryItems.add(event.item.id);
+    } else if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
+      // OpenAI Chat Completions has no Responses commentary message phase.
+      // Do not splice progress messages or the Codex-only MCP warning into the final answer.
+      if (typeof event.item_id === "string" && commentaryItems.has(event.item_id)) continue;
       collected += event.delta;
       if (!options.enabled) onText?.(event.delta);
     } else if (event.type === "response.heartbeat") {

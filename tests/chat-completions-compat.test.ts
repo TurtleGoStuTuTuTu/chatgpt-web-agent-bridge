@@ -119,3 +119,26 @@ test("plain chat streams live deltas and malformed tool JSON never reports succe
   expect(failure).toContain('"type":"upstream_error"');
   expect(failure).not.toContain("data: [DONE]");
 });
+
+test("compatibility omits Responses commentary without contaminating the final JSON or plain reply", async () => {
+  for (const [toolEnabled, stream] of [[false, false], [false, true], [true, false], [true, true]] as const) {
+    const response = await chatCompatRequest(request({ ...prompt, stream, ...(toolEnabled ? { tools } : {}) }), config,
+      fakeRun("", () => ({
+        name: "mock-browser",
+        async runTurn(_parsed, _incoming, emit) {
+          emit({ type: "text_delta", phase: "commentary", text: "Local tools unavailable (Codex notice)" });
+          emit({ type: "assistant_boundary" });
+          emit({
+            type: "text_delta", phase: "final_answer",
+            text: toolEnabled ? '{"answer":"OK","calls":[]}' : "OK",
+          });
+          emit({ type: "done", endTurn: true });
+        },
+      })), token);
+    const body = await response.text();
+    expect(response.status).toBe(200);
+    expect(body).not.toContain("Local tools unavailable");
+    expect(body).toContain('"content":"OK"');
+    if (stream) expect(body).toContain("data: [DONE]");
+  }
+});
