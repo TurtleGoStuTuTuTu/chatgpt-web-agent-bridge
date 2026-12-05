@@ -91,6 +91,11 @@ Choose the provider via `hermes model` or test without replacing your default:
 hermes chat --provider custom:chatgpt-web-bridge --model chatgpt-web/gpt-6.2-sol
 ```
 
+Hermes defaults to sending `medium` reasoning effort to custom endpoints.
+For `chatgpt-web/gpt-6.2-sol-instant`, run `/reasoning low` in the current
+session before sending a prompt: Instant only accepts `low`. To keep
+`medium`, use `chatgpt-web/gpt-6.2-sol` if it appears in `/models`.
+
 See [Hermes custom providers](https://hermes-agent.nousresearch.com/docs/integrations/providers#named-custom-providers).
 
 ## OpenCode
