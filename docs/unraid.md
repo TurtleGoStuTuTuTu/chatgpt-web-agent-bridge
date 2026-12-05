@@ -253,12 +253,54 @@ codex -c 'openai_base_url="http://127.0.0.1:17841/v1"'
 ```
 
 Try a Web model in a fresh task. Browser-only mode does not expose native
-Codex local tools to the browser; the upstream full Codex MCP harness and
-Desktop automation are **not** part of this Docker setup. The relay covers the
+Codex tools to ChatGPT. To use them, enable the optional Codex MCP harness below.
+Desktop automation is not included. The relay covers the
 HTTP model/coding routes, not voice, WebSocket passthrough, or launcher admin
 calls. The live native Codex catalog and CLI still need verification with your
 account. Stop any existing local bridge occupying port 17841 before running
 the relay, or change the relay port and use the matching CLI option.
+
+## Optional Codex MCP harness
+
+This is opt-in and only affects the Codex Responses route. Hermes and OpenCode
+stay on the Chat Completions route with their own tool and approval handling.
+The harness uses the upstream turn-bound MCP connector: tools execute in the
+current **Codex task on the workstation**, not on the Unraid host. Use the normal
+Codex sandbox and approval settings. The harness does not require a new inbound
+port, a public URL, Funnel, or any workspace or Docker socket mount on Unraid.
+
+1. Finish the Docker browser sign-in and workstation relay setup above. Keep
+   the separate Codex gateway token configured. Install or build an image that
+   includes the MCP option before enabling it.
+2. Create a **dedicated** [OpenAI tunnel](https://platform.openai.com/settings/organization/tunnels)
+   and a runtime API key with **Tunnels Read + Use**, following the
+   [upstream Full harness guide](https://github.com/miuuyy/codex-chatgpt-web#full-harness).
+   Do not reuse a tunnel that serves a desktop bridge or share the same appdata
+   between running containers.
+3. Store the key as a regular file named **`mcp-runtime-key`** in the private
+   Unraid appdata directory. Make it readable only by the container UID
+   (default `1000`; mode `0600` or `0400`). Do not paste it into the template,
+   Compose `.env`, container arguments, or logs. The runtime checks the file
+   permissions and verifies the pinned official tunnel client on startup.
+4. In Unraid's Docker template, set **Codex MCP harness (optional)** to `1`
+   and paste the dedicated ID into **Codex MCP tunnel ID (optional)**. In an
+   existing template without these fields or in Compose, use
+   `CHATGPT_WEB_MCP_HARNESS=1` and `CHATGPT_WEB_MCP_TUNNEL_ID=tunnel_…`.
+   Restart the bridge and wait for **Codex MCP tunnel ready** in its log.
+5. In ChatGPT on the **same account used by Chromium**, enable Developer Mode,
+   create a custom connector named exactly **Codex Unraid**, choose **Tunnel**,
+   and select the dedicated tunnel. Follow the upstream guide's connector
+   authentication setting; this is separate from the tokens on the private
+   Docker gateway. On the workstation, open a fresh Codex task in a disposable
+   directory and try reading a harmless test file. Verify the call runs in that
+   task and that the normal local approvals apply before using project files.
+
+If setup fails, turn the harness off (`CHATGPT_WEB_MCP_HARNESS=0`) and restart
+to restore browser-only service without signing in again. The gateway does not
+start in full mode until the tunnel is ready; this is not a silent fallback.
+To remove the integration, disable the connector and revoke the dedicated
+runtime key when it is no longer needed. The live connector and account
+eligibility require a signed-in test; the Docker smoke test is offline.
 
 ## Keep a real fork current without auto-deploying
 

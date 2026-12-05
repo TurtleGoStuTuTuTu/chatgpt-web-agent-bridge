@@ -14,7 +14,7 @@ This is an experimental, unofficial integration. ChatGPT still runs online and a
 | --- | --- | --- |
 | Hermes Agent | Authenticated Chat Completions | Hermes decides which proposed calls it can execute. |
 | OpenCode | Authenticated Chat Completions | OpenCode handles tool calls and permissions. |
-| Codex CLI | Responses through a private relay | The Unraid deployment is browser-only. The full Codex MCP harness is not included. |
+| Codex CLI | Responses through a private relay | Browser-only by default. Enable the [optional full MCP harness](docs/unraid.md#optional-codex-mcp-harness) to use tools from the current Codex task. |
 
 Hermes and OpenCode can connect directly from a trusted Docker network. For clients on a different machine, use [Tailscale Serve](docs/unraid.md#tailscale-https-optional) or an SSH tunnel. Don't publish the bridge, its browser session, or its tokens on the public internet.
 

@@ -1,6 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { browserLoginStateExists, loginToChatGpt } from "../src/browser-login";
 import { defaultConfig, getConfigPath, loadConfig, saveConfig } from "../src/config";
+import { TurnBroker, closeTurnBrokers } from "../src/adapters/chatgpt-web/turn-broker";
+import { connectTunnel, stopTunnel, waitForTunnelReady } from "../src/tunnel";
+import { dockerHarnessOptions, withDockerHarness } from "./docker-harness";
 import { startServer } from "../src/server";
 import { gatewayRequest } from "./gateway";
 
@@ -29,17 +32,51 @@ if (import.meta.main) {
     if (!existsSync(getConfigPath()) || !browserLoginStateExists(config)) {
       throw new Error("Complete interactive browser sign-in before starting the API service.");
     }
-    const bridge = startServer(config);
-    const gateway = Bun.serve({
-      hostname: "0.0.0.0", port: 17842, idleTimeout: 0,
-      fetch: req => gatewayRequest(req, { upstream: `http://127.0.0.1:${bridge.port}`, compatToken, codexToken }),
-    });
-    console.log(`Private-network gateway listening on container port ${gateway.port}.`);
-    await new Promise<void>(resolve => {
-      process.once("SIGTERM", resolve);
-      process.once("SIGINT", resolve);
-    });
-    await gateway.stop(true);
-    await bridge.stop(true);
+    const harness = dockerHarnessOptions(process.env, codexToken);
+    // Unraid appdata may sit on a user share that does not support Unix sockets.
+    const runtimeDir = harness ? mkdtempSync("/tmp/codex-unraid-") : undefined;
+    let runtime = config;
+    let bridge: ReturnType<typeof startServer> | undefined;
+    let gateway: ReturnType<typeof Bun.serve> | undefined;
+    let tunnelAttempted = false;
+    let signalled = false;
+    try {
+      if (harness && runtimeDir) {
+        runtime = await withDockerHarness(config, harness.tunnelId, runtimeDir);
+        await TurnBroker.forSocket(runtime.brokerSocketPath).listen();
+        tunnelAttempted = true;
+        connectTunnel(runtime);
+        const status = await waitForTunnelReady(runtime);
+        if (!status.ok) throw new Error("The Codex MCP tunnel did not become ready. Check the tunnel ID and runtime key.");
+        console.log("Codex MCP tunnel ready. Use the Codex Unraid connector in ChatGPT.");
+      }
+      bridge = startServer(runtime);
+      const upstream = `http://127.0.0.1:${bridge.port}`;
+      gateway = Bun.serve({
+        hostname: "0.0.0.0", port: 17842, idleTimeout: 0,
+        fetch: req => gatewayRequest(req, { upstream, compatToken, codexToken }),
+      });
+      console.log(`Private-network gateway listening on container port ${gateway.port}.`);
+      await new Promise<void>(resolve => {
+        const stop = () => { signalled = true; resolve(); };
+        process.once("SIGTERM", stop);
+        process.once("SIGINT", stop);
+      });
+    } finally {
+      try {
+        await gateway?.stop(true);
+        // The upstream listener already handles normal signal-driven shutdown.
+        if (!signalled) {
+          await bridge?.stop(true);
+          if (harness) await closeTurnBrokers();
+        }
+      } finally {
+        try {
+          if (tunnelAttempted) stopTunnel(runtime);
+        } finally {
+          if (runtimeDir) rmSync(runtimeDir, { recursive: true, force: true });
+        }
+      }
+    }
   }
 }
