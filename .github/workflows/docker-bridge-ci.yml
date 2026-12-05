@@ -1,0 +1,33 @@
+name: Docker bridge CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-bridge-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+      - run: bun install --frozen-lockfile
+      - run: bun run check-version
+      - run: bun run typecheck
+      - run: bun test tests/docker-gateway.test.ts tests/chat-completions-compat.test.ts tests/tailscale-serve.test.ts
+      - run: docker build --tag chatgpt-web-bridge:ci .
+      - name: Start Chromium in the unprivileged container
+        timeout-minutes: 3
+        run: |
+          docker run --rm --init --network none --cap-drop ALL --security-opt no-new-privileges:true \
+            --shm-size 1g --env DEBUG=pw:browser --entrypoint xvfb-run chatgpt-web-bridge:ci \
+            -a bun /app/deploy/docker-smoke.ts
