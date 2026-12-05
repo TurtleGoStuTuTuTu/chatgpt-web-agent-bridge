@@ -43,4 +43,4 @@ jobs:
           docker push "${image}:${GITHUB_SHA}"
           docker tag "${image}:${GITHUB_SHA}" "${image}:stable"
           docker push "${image}:stable"
-          printf 'Published `%s` and `%s`.\n' "${image}:${GITHUB_SHA}" "${image}:stable" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Published %s and %s.\n' "${image}:${GITHUB_SHA}" "${image}:stable" >> "$GITHUB_STEP_SUMMARY"
