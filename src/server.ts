@@ -360,6 +360,8 @@ type ChatGptWebAdapterFactory = (provider: CodexProviderConfig) => ProviderAdapt
 export interface ResponseRequestOptions {
   /** DEV and other in-process harnesses can keep continuation state in their own canonical store. */
   rememberState?: boolean;
+  /** The authenticated compatibility handler generated the internal request. */
+  clientChatCompletions?: boolean;
   /** Observe the exact production adapter stream when invoking the handler in-process. */
   onAdapterEvent?: (event: AdapterEvent) => void;
   /** Bind the physical HTTP stream to the exact native Codex turn that owns it. */
@@ -660,6 +662,7 @@ export async function responseRequest(
   let route: ChatGptWebModelRoute;
   try {
     parsed = parseRequest(expanded);
+    if (options.clientChatCompletions) parsed._clientChatCompletions = true;
     if (prediction) executionConfig = configureComposerPrediction(parsed, config);
     route = routeChatGptWebRequest(parsed, executionConfig);
     const identity = extractChatGptTurnIdentity(parsed);
@@ -1181,7 +1184,9 @@ export function startServer(
         return httpTurns.track(signal => chatCompatRequest(
           new Request(req, { signal }),
           config,
-          (request, compatConfig) => responseRequest(request, compatConfig, dependencies.adapterFactory, { rememberState: false }),
+          (request, compatConfig) => responseRequest(request, compatConfig, dependencies.adapterFactory, {
+            rememberState: false, clientChatCompletions: true,
+          }),
         ), req.signal, process.platform, "chat_completions");
       }
       if (req.method === "GET" && url.pathname === "/v1/models") {

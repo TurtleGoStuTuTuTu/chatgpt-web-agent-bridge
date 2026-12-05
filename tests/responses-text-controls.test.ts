@@ -66,7 +66,7 @@ test("invalid strict schema fails before browser execution and compaction ignore
 });
 
 
-async function runStrictAdapterAnswer(answer: string): Promise<AdapterEvent[]> {
+async function runStrictAdapterAnswer(answer: string, compat = false): Promise<AdapterEvent[]> {
   const nonce = `${Date.now()}-${Math.random()}`;
   const threadId = `thread_structured_${nonce}`;
   const turnId = `turn_structured_${nonce}`;
@@ -80,7 +80,7 @@ async function runStrictAdapterAnswer(answer: string): Promise<AdapterEvent[]> {
   const request = parse({
     format: {
       type: "json_schema",
-      name: "adapter_payload",
+      name: compat ? "client_tool_reply" : "adapter_payload",
       strict: true,
       schema: {
         type: "object",
@@ -90,6 +90,13 @@ async function runStrictAdapterAnswer(answer: string): Promise<AdapterEvent[]> {
       },
     },
   });
+  if (compat) {
+    request._clientChatCompletions = true;
+    request.options.outputFormat!.schema = {
+      type: "object", required: ["answer", "calls"], additionalProperties: false,
+      properties: { answer: { type: "string" }, calls: { type: "array", maxItems: 0 } },
+    };
+  }
   const raw = request._rawBody as {
     input: Array<Record<string, unknown>>;
     prompt_cache_key?: string;
@@ -106,7 +113,11 @@ async function runStrictAdapterAnswer(answer: string): Promise<AdapterEvent[]> {
   const events: AdapterEvent[] = [];
   (worker as unknown as { run: (turn: BrowserTurn) => Promise<string> }).run = async turn => {
     const prepared = await turn.prepare();
-    expect(prepared.text).toContain('strict JSON-schema final answer named "adapter_payload"');
+    expect(prepared.text).toContain('strict JSON-schema final answer named "' + (compat ? "client_tool_reply" : "adapter_payload") + '"');
+    if (compat) {
+      expect(prepared.text.indexOf("Put the user-requested reply inside the answer string"))
+        .toBeGreaterThan(prepared.text.indexOf("</codex_context_json>"));
+    }
     const cut = Math.max(1, Math.floor(answer.length / 2));
     turn.onTextDelta(answer.slice(0, cut));
     turn.onTextDelta(answer.slice(cut));
@@ -140,4 +151,22 @@ test("adapter emits one validated strict JSON final answer only after completion
   expect(events.filter(event => event.type === "text_delta" && event.phase === "final_answer"))
     .toEqual([{ type: "text_delta", text: answer, phase: "final_answer" }]);
   expect(events.at(-1)).toMatchObject({ type: "done", stopReason: "stop", endTurn: true });
+});
+
+test("compatibility validates a whole fenced reply but still rejects prose or invalid schema", async () => {
+  const valid = '{"answer":"OK","calls":[]}';
+  const fence = "```";
+  const fenced = fence + "json\n" + valid + "\n" + fence;
+  const events = await runStrictAdapterAnswer(fenced, true);
+  expect(events.filter(event => event.type === "text_delta" && event.phase === "final_answer")).toEqual([
+    { type: "text_delta", text: valid, phase: "final_answer" },
+  ]);
+  expect(events.at(-1)).toMatchObject({ type: "done" });
+  for (const answer of ["Explanation first\n" + fenced, fenced + "\nExtra note.", fence + "json\n{\"answer\":\"OK\"}\n" + fence]) {
+    const rejected = await runStrictAdapterAnswer(answer, true);
+    expect(rejected.filter(event => event.type === "text_delta" && event.phase === "final_answer")).toEqual([]);
+    expect(rejected.at(-1)).toMatchObject({ type: "error", code: "structured_output_validation_failed" });
+  }
+  expect((await runStrictAdapterAnswer(fence + "json\n{\"ok\":true}\n" + fence)).at(-1))
+    .toMatchObject({ type: "error", code: "structured_output_validation_failed" });
 });
