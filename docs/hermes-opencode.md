@@ -2,11 +2,43 @@
 
 This experimental compatibility provider lets Hermes Agent and OpenCode **use
 ChatGPT Web as a model backend**. It is not a UI for their existing sessions.
-The Codex routes and launcher setup are unchanged.
+## Connect to the Unraid bridge
 
-## Start the bridge
+Follow the [Unraid Docker guide](unraid.md#quick-install-native-unraid-template).
+The container starts the bridge automatically. Do not run `bun run start`
+separately. Use the template's **Hermes and OpenCode token** (or
+`CHATGPT_WEB_COMPAT_TOKEN` from Compose) as the client API key.
 
-1. Set up a signed-in browser using the upstream [README](../README.md). Use
+| Client location | Base URL |
+| --- | --- |
+| Container on the same trusted custom Docker network | `http://chatgpt-web-bridge:17842/compat/v1` |
+| Process directly on Unraid, outside Docker | `http://127.0.0.1:17842/compat/v1` |
+| Another machine using [Tailscale Serve](unraid.md#tailscale-https-optional) | `https://<unraid-name>.<tailnet>.ts.net:8443/compat/v1` |
+| Another machine using an [SSH tunnel](unraid.md#hermes-agent-and-opencode) | `http://127.0.0.1:17842/compat/v1` on the machine running the tunnel |
+
+If Hermes or OpenCode runs in Docker on Unraid, put both containers on the
+same trusted user-defined bridge network. In a client container,
+`127.0.0.1` refers to that container, not the Unraid host. Keep the bridge
+published on Unraid's loopback only. The Unraid LAN IP won't work with the
+template. Port `17841` is for the separate Codex relay or a standalone
+desktop bridge, not Unraid's Hermes/OpenCode gateway.
+
+From the client network, check the applicable base URL with an authenticated
+request to `/models`. For the shared Docker network:
+
+```sh
+curl --fail-with-body -sS http://chatgpt-web-bridge:17842/compat/v1/models \
+  -H "Authorization: Bearer $CHATGPT_WEB_COMPAT_TOKEN"
+```
+
+If the connection is refused, check the address and network first. A `401`
+from the compatibility endpoint means the token is missing or wrong. Use an
+exact model ID from the model list, then send a real prompt to verify the
+ChatGPT session.
+
+## Desktop or source checkout
+
+1. Set up a signed-in browser using the [upstream README](https://github.com/miuuyy/codex-chatgpt-web#readme). Use
    automatic browser mode, not Zero Risk. Browser-only mode is sufficient;
    the Codex MCP connector and tunnel aren't used by this endpoint. To test an
    existing install, use its current configuration and browser profile. Stop
@@ -35,6 +67,10 @@ The Codex routes and launcher setup are unchanged.
 
 ## Hermes Agent
 
+The provider examples below use the **Unraid shared Docker network** URL.
+Substitute the address for your setup (desktop default:
+`http://127.0.0.1:17841/compat/v1`) and an available model ID from `/models`.
+
 Merge this into the existing `config.yaml` rather than replacing it. Put
 `CHATGPT_WEB_COMPAT_TOKEN` in the Hermes process environment, or in its
 `~/.hermes/.env` file on a default install.
@@ -43,7 +79,7 @@ Merge this into the existing `config.yaml` rather than replacing it. Put
 providers:
   chatgpt-web-bridge:
     name: ChatGPT Web Bridge
-    api: http://127.0.0.1:17841/compat/v1
+    api: http://chatgpt-web-bridge:17842/compat/v1
     key_env: CHATGPT_WEB_COMPAT_TOKEN
     transport: chat_completions
     default_model: chatgpt-web/gpt-6.2-sol
@@ -55,9 +91,16 @@ Choose the provider via `hermes model` or test without replacing your default:
 hermes chat --provider custom:chatgpt-web-bridge --model chatgpt-web/gpt-6.2-sol
 ```
 
+Hermes defaults to sending `medium` reasoning effort to custom endpoints.
+For `chatgpt-web/gpt-6.2-sol-instant`, run `/reasoning low` in the current
+session before sending a prompt: Instant only accepts `low`. To keep
+`medium`, use `chatgpt-web/gpt-6.2-sol` if it appears in `/models`.
+
 See [Hermes custom providers](https://hermes-agent.nousresearch.com/docs/integrations/providers#named-custom-providers).
 
 ## OpenCode
+
+Use the same base URL and model-selection guidance as for Hermes.
 
 For OpenCode 1.x using the `provider` schema, merge this provider into a
 disposable project's `opencode.json`. For OpenCode builds using the newer
@@ -71,7 +114,7 @@ disposable project's `opencode.json`. For OpenCode builds using the newer
       "npm": "@ai-sdk/openai-compatible",
       "name": "ChatGPT Web Bridge",
       "options": {
-        "baseURL": "http://127.0.0.1:17841/compat/v1",
+        "baseURL": "http://chatgpt-web-bridge:17842/compat/v1",
         "apiKey": "{env:CHATGPT_WEB_COMPAT_TOKEN}"
       },
       "models": {
@@ -93,7 +136,7 @@ With the newer [OpenCode provider schema](https://opencode.ai/docs/providers):
       "env": ["CHATGPT_WEB_COMPAT_TOKEN"],
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
-        "baseURL": "http://127.0.0.1:17841/compat/v1"
+        "baseURL": "http://chatgpt-web-bridge:17842/compat/v1"
       },
       "models": {
         "chatgpt-web/gpt-6.2-sol": { "name": "ChatGPT Web Sol" }
@@ -106,18 +149,6 @@ With the newer [OpenCode provider schema](https://opencode.ai/docs/providers):
 Use `/models` to try it without changing your default model. Grant only the
 permissions needed for a disposable project. Start with “Read README.md and
 tell me its first heading” and verify that the client actually ran the read tool.
-
-## If Hermes runs in Docker on Unraid
-
-The configured address has to work **from inside the Hermes container**.
-`127.0.0.1` there isn't the Mac. Start by testing OpenCode on the browser host;
-for Hermes, add a private network path that can forward to the bridge's loopback
-listener (for example an authenticated SSH tunnel within a reachable private
-network). Without that path the Unraid deployment cannot use a bridge on the Mac.
-Do not expose or forward the entire upstream listener to the internet; its
-original Codex routes aren't protected by the compatibility token. If using a
-reverse proxy, explicitly allowlist only the two `/compat/v1/` endpoints and
-retain the bearer requirement.
 
 ## What this first version does and doesn't do
 

@@ -13,7 +13,7 @@ The gateway accepts only two kinds of access:
 | Hermes or OpenCode on the shared Docker network | `http://chatgpt-web-bridge:17842/compat/v1` | Shared compatibility bearer token |
 | Hermes or OpenCode directly on Unraid | `http://127.0.0.1:17842/compat/v1` | Shared compatibility bearer token |
 | OpenCode or Hermes on your tailnet | `https://<unraid-name>.<tailnet>.ts.net:8443/compat/v1` | Tailscale Serve and compatibility bearer token |
-| OpenCode on another machine | `http://127.0.0.1:17842/compat/v1` after SSH forwarding | SSH and compatibility bearer token |
+| Hermes or OpenCode on another machine | `http://127.0.0.1:17842/compat/v1` after SSH forwarding | SSH and compatibility bearer token |
 | Codex on another machine | `http://127.0.0.1:17841/v1` through its own relay | Tailscale HTTPS or SSH, separate gateway token, and existing Codex login |
 
 Do **not** forward either port to the public internet. A compatibility
@@ -66,7 +66,7 @@ and made the GitHub package public. If the image is not available yet, use the
    From your workstation, run `ssh -N -L 5900:127.0.0.1:5900 USER@UNRAID`.
    Connect your VNC client to `127.0.0.1:5900` with the temporary password,
    sign in to ChatGPT, then quit Chromium from its menu. Leave the terminal
-   open until the login command finishes verifying the session and exits.
+   open until the login command prints `Verified browser login and saved account capabilities.` and exits.
    VNC is not part of the template and does not stay running.
 3. Install the template from your Unraid terminal:
 
@@ -89,12 +89,16 @@ and made the GitHub package public. If the image is not available yet, use the
    Paste a token from `openssl rand -hex 32` into **Hermes and OpenCode token**.
    If you use Codex, generate a second token for **Codex token**; otherwise
    leave it empty. Treat Unraid flash backups as sensitive because they can
-   contain saved template values. If Hermes and OpenCode are already on a trusted
-   user-defined Docker bridge network, select that same network so they can use
-   `http://chatgpt-web-bridge:17842/compat/v1`. Do not select Host, br0, or
-   any network that puts the container directly on your LAN. Leave the
-   loopback-only port binding intact. Select **Apply**.
-4. Configure your clients with the [provider examples](hermes-opencode.md) and
+   contain saved template values. For Hermes or OpenCode running in Docker on
+   Unraid, use a trusted custom Docker bridge network, not the default `bridge`.
+   Reuse the clients' trusted network, or run `docker network create --driver bridge agent-net`
+   in the Unraid terminal to create one, then select the same network in the
+   bridge and client container settings. With the default container name, the
+   clients can use `http://chatgpt-web-bridge:17842/compat/v1`. Do not select
+   Host, br0, or any network that puts the container directly on your LAN.
+   Leave the loopback-only port binding intact. Select **Apply** and look for
+   `Private-network gateway listening on container port 17842.` in the logs.
+4. Configure your clients with the [provider examples](hermes-opencode.md#connect-to-the-unraid-bridge) and
    try a real prompt. Remote clients still need [private Tailscale HTTPS or
    SSH](#tailscale-https-optional). To sign in again, stop the running bridge
    before running the temporary browser command, then start it from the Docker tab.
@@ -170,7 +174,7 @@ listing or deploy a container. It does not automatically run after syncing upstr
 For Hermes and OpenCode containers, use the existing trusted user-defined
 bridge network or add both containers to `agent-net`. Configure that network in
 their templates or Compose files so recreation does not lose it. A host-network
-container uses Unraid's loopback address instead. See the [client configs](hermes-opencode.md)
+container uses Unraid's loopback address instead. See the [client configs](hermes-opencode.md#connect-to-the-unraid-bridge)
 for exact provider fields.
 
 ## Tailscale HTTPS (optional)
@@ -227,7 +231,7 @@ configuration after a host reboot or plugin update. For more detail, see
 
 ## Other machines
 
-### OpenCode
+### Hermes Agent and OpenCode
 
 Keep the SSH session open while using the provider:
 
