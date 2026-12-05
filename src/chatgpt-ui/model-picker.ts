@@ -336,7 +336,24 @@ export async function activateChatGptEffortMenu(
   await clearGhostEffortState(page, control);
   // Let Playwright wait for stable layout and hit testing after navigation.
   // A forced click can be delivered before the new renderer's viewport is usable.
-  await control.click({ timeout: Math.max(1, settleMs) });
+  const clickOptions = { timeout: Math.max(1, settleMs) };
+  try {
+    await control.click(clickOptions);
+  } catch (error) {
+    // Only the observed homepage notice is safe to dismiss. Do not dismiss
+    // arbitrary dialogs, click an approval, remove an overlay, or force the picker.
+    const homepageNotice = "beacon-modal-health_homepage_modal";
+    if (!(error instanceof Error) || error.name !== "TimeoutError"
+      || !error.message.split("\n").some(line => line.includes(homepageNotice) && line.includes("intercepts pointer events"))) throw error;
+    const overlay = page.locator(`.codex-dialog-overlay.${homepageNotice}[data-state="open"][aria-hidden="true"]`)
+      .filter({ visible: true });
+    if (await overlay.count() !== 1) throw error;
+    await page.keyboard.press("Escape");
+    await overlay.waitFor({ state: "hidden", timeout: clickOptions.timeout }).catch(() => {
+      throw new Error("ChatGPT's homepage notice is blocking the model picker and did not close on Escape", { cause: error });
+    });
+    await control.click(clickOptions);
+  }
   const clickedSurface = await waitForEffortSurface(page, control, settleMs);
   if (clickedSurface) return { method: "click", ...clickedSurface };
 
