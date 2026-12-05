@@ -64,9 +64,9 @@ test("real HTTP routes use an opt-in token and keep Codex Responses intact", asy
   }
 });
 
-test("tool round trip retains client calls and results without native MCP", async () => {
+test("compatibility tool round trip stays out of the native MCP harness even in full mode", async () => {
   const run = fakeRun('{"answer":"","calls":[{"name":"lookup","arguments":{"ref":"A"}}]}');
-  const first = await chatCompatRequest(request({ ...prompt, tools }), config, run, token);
+  const first = await chatCompatRequest(request({ ...prompt, tools }), { ...config, mode: "full" }, run, token);
   expect(first.status).toBe(200);
   const { choices, usage } = await first.json();
   const message = choices[0].message;
