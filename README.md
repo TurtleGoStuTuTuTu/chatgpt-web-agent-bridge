@@ -18,6 +18,25 @@ This is an experimental, unofficial integration. ChatGPT still runs online and a
 
 Hermes and OpenCode can connect directly from a trusted Docker network. For clients on a different machine, use [Tailscale Serve](docs/unraid.md#tailscale-https-optional) or an SSH tunnel. Don't publish the bridge, its browser session, or its tokens on the public internet.
 
+## Web models and reasoning effort
+
+For Hermes and OpenCode, use a model ID returned by the bridge's
+`GET /compat/v1/models` for the signed-in browser account. That endpoint lists
+model IDs, not their supported efforts. Availability depends on the Web model
+options the bridge detects for that account, not just the subscription name.
+
+| Web model | Supported effort values | Account requirement |
+| --- | --- | --- |
+| Luna (`chatgpt-web/gpt-5.6-luna`) | `low` (ordinary), `medium` (Think) | Listed when Sol isn't detected |
+| GPT-6.2, 6 or 5.6 Sol Instant (e.g. `chatgpt-web/gpt-6.2-sol-instant`) | `low` only | Sol detected |
+| GPT-6.2, 6 or 5.6 Sol (e.g. `chatgpt-web/gpt-6.2-sol`) | `medium`, `high`; `xhigh` only if Extra High is detected | Sol detected |
+| GPT-6 Pro or GPT-5.6 Pro (`chatgpt-web/gpt-6-pro` or `chatgpt-web/gpt-5.6-pro`) | `max` only | Sol and Pro detected |
+
+`max` is not an option on regular Sol, even when Pro is available. In Hermes,
+use `/reasoning low` for Instant, or `/reasoning high` or `/reasoning medium`
+for regular Sol. These commands change the current session, not your global
+default. [Provider setup](docs/hermes-opencode.md#connect-to-the-unraid-bridge)
+
 ## Verification
 
 Protocol and gateway tests cover streaming, tool-call round trips with a mocked browser, and access controls. The Docker CI workflow builds the image and opens a local Chromium fixture without account credentials. That smoke test does not verify a signed-in ChatGPT session or a live Unraid deployment.
