@@ -20,6 +20,48 @@ Already installed? [Update your Unraid container](docs/unraid.md#update-an-exist
 
 Hermes and OpenCode can connect directly from a trusted Docker network. For clients on a different machine, use [Tailscale Serve](docs/unraid.md#tailscale-https-optional) or an SSH tunnel. Don't publish the bridge, its browser session, or its tokens on the public internet.
 
+## Docker image environment variables
+
+Set container variables in **Unraid → Docker → Edit → Add another Path, Port,
+Variable, Label or Device → Variable**, in Compose under the relevant service's
+`environment:`, or with `docker run --env`. Use the existing template field if one
+already sets the same variable. The image does not read a host `.env` file on its own.
+
+| Variable | When needed / default | What it does |
+| --- | --- | --- |
+| `CHATGPT_WEB_COMPAT_TOKEN` | Required in `serve`; no default | Unique random token, at least 32 characters. Use it as the API key for Hermes and OpenCode. |
+| `CHATGPT_WEB_CODEX_TOKEN` | Optional in `serve`; unset disables Codex relay routes | Separate random token, at least 32 characters and different from the compatibility token. Set the same value in the workstation relay. |
+| `CHATGPT_WEB_MCP_HARNESS` | `0` (or unset) by default; `1` enables it | Starts the optional full harness for Codex only. Requires a Codex token, the dedicated tunnel ID below, and the runtime-key file. Does not change Hermes or OpenCode tool handling. |
+| `CHATGPT_WEB_MCP_TUNNEL_ID` | Required only when the harness is `1`; no default | Dedicated OpenAI tunnel ID, `tunnel_` followed by 32 lowercase hexadecimal characters. This is an ID, not the runtime key. |
+| `VNC_PASSWORD` | Required only for the temporary `login` command; exactly 8 characters | Protects temporary VNC access. Generate a fresh value with `openssl rand -hex 4`. Do not set it on the serving container. |
+| `CODEX_CHATGPT_WEB_BROWSER_DIAGNOSTICS` | Optional in `serve`; screenshots off unless set to `1` | Adds full-page PNGs to browser diagnostic checkpoints under `/data/diagnostics/browser-turns/` with the standard layout. Enable only for a short reproduction, then remove it. Screenshots can contain private chats or account data; don't share them uncropped. |
+| `HOME` | `/data` in the Unraid template and included Compose file | Keeps the browser's home on the appdata mount. Set to `/data` for both `login` and `serve` when using `docker run`. |
+| `CODEX_CHATGPT_WEB_HOME` | Baked into the image as `/data`; leave unchanged for this deployment | Directory for bridge config, saved sign-in state, and diagnostics. Keep the same writable appdata mount for both modes. |
+
+For the [Codex MCP harness](docs/unraid.md#optional-codex-mcp-harness), the runtime
+key goes in `/data/mcp-runtime-key` (a regular container-owned file, mode
+`0400` or `0600`), **not** in an environment variable. Treat tokens and appdata
+as secrets. Publish the gateway only to host loopback; use a trusted Docker
+network, private Tailscale Serve, or SSH for access.
+
+### Compose and host-only settings
+
+These settings belong to the tools that start or connect to the image, not
+to the bridge container's environment.
+
+| Variable | Where to set it | Default / purpose |
+| --- | --- | --- |
+| `BRIDGE_APPDATA` | Compose host shell or `.env` | `/mnt/user/appdata/chatgpt-web-bridge`; mounted at `/data`. |
+| `BRIDGE_UID`, `BRIDGE_GID` | Compose host shell or `.env` | `1000`, `1000`; must match the appdata owner. In native Unraid this is a Docker user setting, not an environment variable. |
+| `BRIDGE_NETWORK` | Compose host shell or `.env` | `agent-net`; name of an existing trusted Docker bridge network. |
+| `BRIDGE_CONTAINER_NAME` | Host [Tailscale helper](docs/unraid.md#tailscale-https-optional) | Unset uses the Compose service; set to the actual container name (normally `chatgpt-web-bridge`) for the native template. |
+| `TAILSCALE_BRIDGE_PORT` | Host Tailscale helper | `8443`; HTTPS port for private Tailscale Serve. |
+| `CHATGPT_WEB_UNRAID_URL` | Workstation [Codex relay](docs/unraid.md#codex-cli) | `http://127.0.0.1:17842` for an SSH forward, or your private Tailscale HTTPS origin. No path or credentials. |
+
+The in-container gateway port is fixed at `17842`; the workstation relay
+listens on `127.0.0.1:17841`. Desktop launcher, developer, and CI variables are
+not supported Docker configuration knobs.
+
 ## Web models and reasoning effort
 
 For Hermes and OpenCode, use a model ID returned by the bridge's
