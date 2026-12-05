@@ -103,12 +103,41 @@ and made the GitHub package public. If the image is not available yet, use the
    SSH](#tailscale-https-optional). To sign in again, stop the running bridge
    before running the temporary browser command, then start it from the Docker tab.
 
-Unraid can check for updates to the `stable` image without rebuilding.
-Apply updates manually. To stay on an exact build or roll back, set the
-template's **Repository** field to the image's full commit tag instead of
-`:stable`. Keep the same appdata and tokens.
+## Update an existing Unraid container
 
-### Maintainer: publish the image
+These steps are for the native Unraid template. For a source checkout, see
+[Source build with Docker Compose](#source-build-with-docker-compose).
+
+1. In Unraid, open **Docker**. If the container's **Repository** is set to a
+   specific commit tag, it won't follow updates to `stable`. Edit the
+   container and set the Repository to
+   `ghcr.io/turtlegostutututu/chatgpt-web-agent-bridge:stable` if you want to
+   follow that tag again.
+2. Click **Check for Updates**, then apply the available update for
+   **chatgpt-web-bridge**. If you've confirmed a new image is published but
+   Unraid still says the container is up to date, switch to **Advanced View**
+   and use **Force update** for that container.
+3. Once the container is running, send a short prompt from your client. If
+   it's not running, check its **Logs** in Unraid. To verify the exact
+   running build, inspect the revision label (use your actual container name
+   if you changed it):
+
+   ```sh
+   docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' chatgpt-web-bridge
+   ```
+
+Keep the same appdata mapping, network, and tokens. Replacing the image
+doesn't require reinstalling the template or repeating browser sign-in if
+the saved session still works. It also doesn't add any new fields to a
+template you've already saved.
+
+### Pin or roll back the image
+
+Edit **Repository** and replace `:stable` with the full commit tag of a known
+published build, then select **Apply**. Keep the same appdata and tokens.
+A pinned container stays on that build until you change the tag.
+
+## Maintainer: publish the image
 
 After merging and reviewing changes, manually run **Publish Unraid image** on
 the fork's default branch. It smoke-tests the image before publishing the
