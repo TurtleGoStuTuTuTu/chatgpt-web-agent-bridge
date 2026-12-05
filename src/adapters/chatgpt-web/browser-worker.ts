@@ -867,7 +867,9 @@ export interface BrowserTurn {
   onReasoningSummary?: (text: string, continuation?: boolean) => void;
   /** Stable visible ChatGPT prose between status/tool rows. */
   onCommentary?: (text: string, continuation?: boolean) => void;
-  /** Append-only, structurally stable Markdown chunks. */
+  /** Read structured compatibility replies as literal browser text, not Markdown. */
+  literalClientToolReply?: boolean;
+  /** Append-only, structurally stable final-answer chunks. */
   onTextDelta: (delta: string) => void;
   /** Proven current-turn MCP activity; never response content or completion. */
   externalProgress?: ChatGptTurnProgressReader;
@@ -881,6 +883,11 @@ export interface BrowserTurn {
   /** Require and remove the private Luna checkpoint tail from the visible Markdown stream. */
   captureLunaCheckpoint?: boolean;
   onLunaCheckpoint?: (captured: CapturedChatGptLunaCheckpoint) => void;
+}
+
+export function chatGptFinalAnswerBuffer(turn: Pick<BrowserTurn, "compaction" | "literalClientToolReply">): ChatGptMarkdownBuffer {
+  return new ChatGptMarkdownBuffer(undefined, undefined, turn.compaction ? "complete" : "stream",
+    turn.literalClientToolReply ? "literal" : "markdown");
 }
 
 interface ChatGptAcknowledgedMultipartStage {
@@ -5314,7 +5321,7 @@ export class ChatGptBrowserWorker {
       let capturedResponse = false;
       const sentAt = Date.now();
       const visibleTrace = new ChatGptVisibleTraceTracker();
-      const markdownBuffer = new ChatGptMarkdownBuffer(undefined, undefined, turn.compaction ? "complete" : "stream");
+      const markdownBuffer = chatGptFinalAnswerBuffer(turn);
       const checkpointStream = turn.captureLunaCheckpoint
         ? new ChatGptLunaCheckpointStream()
         : undefined;
