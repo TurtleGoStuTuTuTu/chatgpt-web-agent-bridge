@@ -51,13 +51,17 @@ const gpt56Notice = gpt56Title + " + span:last-child";
 const noExplicitName = ":not([aria-label], [aria-labelledby])";
 const gpt56NoticeRow = `[role="menuitemradio"]${noExplicitName}:has(${gpt56Notice})`;
 
+export function chatGptExplicitGpt62ModelOption(menu: Locator): Locator {
+  return menu.getByRole("menuitemradio", {
+    name: EXPLICIT_GPT62_ROW, exact: true, includeHidden: true,
+  });
+}
+
 export async function chatGptModelOption(menu: Locator, requested: {
   version: "5.6" | "6" | "6.2"; name: "sol" | "astra";
 }): Promise<Locator> {
   if (requested.version === "6.2") {
-    const explicit = menu.getByRole("menuitemradio", {
-      name: EXPLICIT_GPT62_ROW, exact: true, includeHidden: true,
-    });
+    const explicit = chatGptExplicitGpt62ModelOption(menu);
     if (await explicit.count() > 0) return explicit;
     return menu.getByRole("menuitemradio", {
       name: LATEST_ROW, exact: true, includeHidden: true,
