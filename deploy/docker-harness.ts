@@ -1,4 +1,5 @@
 import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import type { AppConfig } from "../src/config";
 import { resolveInteractionConnectorIdentities } from "../src/config";
 import { createTunnelConfig, installTunnelClient } from "../src/tunnel";
@@ -29,7 +30,7 @@ export function validateRuntimeKey(path: string) {
 
 // No full-mode setup command on the host: this config is runtime-only, leaving
 // existing browser sign-in and the default Docker config intact.
-export async function withDockerHarness(config: AppConfig, tunnelId: string): Promise<AppConfig> {
+export async function withDockerHarness(config: AppConfig, tunnelId: string, runtimeDir: string): Promise<AppConfig> {
   validateRuntimeKey(keyFile);
   const tunnel = createTunnelConfig({
     binaryPath: await installTunnelClient(),
@@ -44,6 +45,7 @@ export async function withDockerHarness(config: AppConfig, tunnelId: string): Pr
     mode: "full",
     runtimeCommand: [process.execPath, "/app/src/cli.ts"],
     autoApproveToolCalls: false,
-    tunnel,
+    brokerSocketPath: join(runtimeDir, "turn-broker.sock"),
+    tunnel: { ...tunnel, profileDir: join(runtimeDir, "profiles") },
   };
 }

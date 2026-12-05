@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { browserLoginStateExists, loginToChatGpt } from "../src/browser-login";
 import { defaultConfig, getConfigPath, loadConfig, saveConfig } from "../src/config";
 import { TurnBroker, closeTurnBrokers } from "../src/adapters/chatgpt-web/turn-broker";
@@ -33,13 +33,16 @@ if (import.meta.main) {
       throw new Error("Complete interactive browser sign-in before starting the API service.");
     }
     const harness = dockerHarnessOptions(process.env, codexToken);
-    const runtime = harness ? await withDockerHarness(config, harness.tunnelId) : config;
+    // Unraid appdata may sit on a user share that does not support Unix sockets.
+    const runtimeDir = harness ? mkdtempSync("/tmp/codex-unraid-") : undefined;
+    let runtime = config;
     let bridge: ReturnType<typeof startServer> | undefined;
     let gateway: ReturnType<typeof Bun.serve> | undefined;
     let tunnelAttempted = false;
     let signalled = false;
     try {
-      if (harness) {
+      if (harness && runtimeDir) {
+        runtime = await withDockerHarness(config, harness.tunnelId, runtimeDir);
         await TurnBroker.forSocket(runtime.brokerSocketPath).listen();
         tunnelAttempted = true;
         connectTunnel(runtime);
@@ -68,7 +71,11 @@ if (import.meta.main) {
           if (harness) await closeTurnBrokers();
         }
       } finally {
-        if (tunnelAttempted) stopTunnel(runtime);
+        try {
+          if (tunnelAttempted) stopTunnel(runtime);
+        } finally {
+          if (runtimeDir) rmSync(runtimeDir, { recursive: true, force: true });
+        }
       }
     }
   }
