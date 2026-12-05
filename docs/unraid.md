@@ -116,7 +116,10 @@ These steps are for the native Unraid template. For a source checkout, see
 2. Click **Check for Updates**, then apply the available update for
    **chatgpt-web-bridge**. If you've confirmed a new image is published but
    Unraid still says the container is up to date, switch to **Advanced View**
-   and use **Force update** for that container.
+   and use **Force update** for that container. If Unraid reports **not available**
+   or offers neither update action, edit the container's **Repository** to the
+   exact published tag for the build you want (the full commit SHA instead of
+   `stable`), then click **Apply**. See [Pin or roll back the image](#pin-or-roll-back-the-image).
 3. Once the container is running, send a short prompt from your client. If
    it's not running, check its **Logs** in Unraid. To verify the exact
    running build, inspect the revision label (use your actual container name
