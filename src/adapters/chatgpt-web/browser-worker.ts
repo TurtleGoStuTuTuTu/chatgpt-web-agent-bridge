@@ -1168,6 +1168,11 @@ export class ChatGptTurnDomHealthTracker {
     this.missingCompletionAction = undefined;
   }
 
+  /** A bounded DOM reveal is not new generation or tool progress. */
+  restartEmptyCompletionGrace(): void {
+    this.emptyCompletionSince = undefined;
+  }
+
   update(state: {
     responsePresent: boolean;
     running: boolean;
@@ -5551,7 +5556,7 @@ export class ChatGptBrowserWorker {
               && !snapshot.visibleText && snapshot.completionActionVisible && streamDiagnostics.hasFinishedFinal()) {
               attemptedCompletedResponseReveal = true;
               if (await this.revealCompletedResponse(responseTurn.locator, responseDomCache)) {
-                domHealthTracker.suspendForProgress();
+                domHealthTracker.restartEmptyCompletionGrace();
                 await new Promise(resolveSleep => setTimeout(resolveSleep, 250));
                 continue;
               }
