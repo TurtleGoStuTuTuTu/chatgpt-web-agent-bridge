@@ -3940,9 +3940,22 @@ export class ChatGptBrowserWorker {
     }
   }
 
+  private async revealCompletedResponse(
+    responseTurn: Locator,
+    cache: ChatGptResponseDomCache,
+  ): Promise<boolean> {
+    // Re-observe the existing response, never reload the page or send again. Bringing
+    // its footer into the viewport lets a virtualized answer mount next to it.
+    const snapshot = await this.responseDomSnapshot(responseTurn, undefined, true);
+    cache.key = undefined;
+    cache.snapshot = undefined;
+    return snapshot.completionActionVisible && !snapshot.stoppedThinkingVisible;
+  }
+
   private async responseDomSnapshot(
     responseTurn: Locator,
     cache?: ChatGptResponseDomCache,
+    revealEmptyAnswer = false,
   ): Promise<ChatGptResponseDomSnapshot> {
     const observed = await responseTurn.evaluate((element, options) => {
       const root = element as HTMLElement;
@@ -4564,13 +4577,17 @@ export class ChatGptBrowserWorker {
         }
         return false;
       })();
+      const visibleText = answerContentRoots.map(markdownText).filter(Boolean).join("\n\n");
+      if (options.revealEmptyAnswer && !visibleText && !stoppedThinkingVisible) {
+        completionAction?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+      }
       return {
         key: observerKey,
         snapshot: {
           responsePresent: true,
           // Completion and tool-progress checks must observe the same answer as delivery.
           // Chart animation, preview loading and copy controls are not new model output.
-          visibleText: answerContentRoots.map(markdownText).filter(Boolean).join("\n\n"),
+          visibleText,
           fullHtml: answerContentRoots.map(candidate => candidate.innerHTML).join(""),
           markdownSegments,
           completionActionVisible: completionAction !== undefined,
@@ -4581,7 +4598,8 @@ export class ChatGptBrowserWorker {
     }, {
       completionActionSelector: CHATGPT_COMPLETION_ACTION_SELECTOR,
       stoppedThinkingLabels: [...CHATGPT_STOPPED_THINKING_LABELS],
-      knownKey: cache?.key,
+      revealEmptyAnswer,
+      knownKey: revealEmptyAnswer ? undefined : cache?.key,
       attributeFilter: [...CHATGPT_DOM_REVISION_ATTRIBUTES],
     }, { timeout: 2_000 }).catch(() => undefined);
     if (observed?.extractionError) throw new Error(observed.extractionError);
@@ -5370,6 +5388,7 @@ export class ChatGptBrowserWorker {
       let internalObservationFaults = 0;
       let observedThisIteration = false;
       let completionFenceRevision: number | undefined;
+      let attemptedCompletedResponseReveal = false;
       for (;;) {
         // The heartbeat is a consumer callback, so it stays outside the observation-fault region:
         // a defect in the caller must not be retried as though the page could not be read.
@@ -5524,7 +5543,21 @@ export class ChatGptBrowserWorker {
             responseStreamActive,
             activityText: JSON.stringify(snapshot.traceBlocks),
           });
-          if (domError) throw chatGptResponseIncompleteError(domError);
+          if (domError) {
+            // A finished upstream turn with an empty bound footer can be a rendering
+            // problem. Give this same DOM one additional grace interval, once. Keep
+            // the usual Markdown, completion and MCP fence checks authoritative.
+            if (!attemptedCompletedResponseReveal && !externalToolCallsInFlight
+              && !snapshot.visibleText && snapshot.completionActionVisible && streamDiagnostics.hasFinishedFinal()) {
+              attemptedCompletedResponseReveal = true;
+              if (await this.revealCompletedResponse(responseTurn.locator, responseDomCache)) {
+                domHealthTracker.suspendForProgress();
+                await new Promise(resolveSleep => setTimeout(resolveSleep, 250));
+                continue;
+              }
+            }
+            throw chatGptResponseIncompleteError(domError);
+          }
           const completionReady = completionTracker.update({
             responsePresent: snapshot.responsePresent,
             running,

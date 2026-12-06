@@ -32,7 +32,7 @@ async function bounded<T>(operation: Promise<T>): Promise<T> {
   } finally { clearTimeout(timer); }
 }
 
-/** Metadata only: never supplies answer text, completion, liveness, retry or tool authority. */
+/** Metadata only: never supplies answer text or authorizes completion, resubmission or tools. */
 export class ChatGptStreamProjection {
   private buffer = "";
   private discarding = false;
@@ -209,6 +209,7 @@ export class ChatGptStreamDiagnostics {
   private generation = 0;
   private currentRequestCount = 0;
   private currentFailure?: { code?: string };
+  private currentFinal = false;
 
   constructor(private readonly report: (state: Record<string, unknown>) => void) {}
 
@@ -216,11 +217,17 @@ export class ChatGptStreamDiagnostics {
     this.submission += 1;
     this.currentRequestCount = 0;
     this.currentFailure = undefined;
+    this.currentFinal = false;
   }
 
   /** Only an unambiguous, terminal error in the current physical submission may fail it. */
   terminalServiceFailure(): { code?: string } | undefined {
     return this.currentRequestCount === 1 ? this.currentFailure : undefined;
+  }
+
+  /** A signal to re-observe the DOM, not evidence that the DOM answer is safe to deliver. */
+  hasFinishedFinal(): boolean {
+    return this.currentRequestCount === 1 && this.currentFinal;
   }
 
   async attach(page: Page): Promise<void> {
@@ -281,10 +288,18 @@ export class ChatGptStreamDiagnostics {
           const snapshot = capture.projection.snapshot();
           if (capture.submission === this.submission && this.currentRequestCount === 1
             && capture.status === 200 && capture.streaming && !capture.unavailable
-            && snapshot.serviceError && snapshot.doneMarker && !snapshot.incompleteFrame
-            && !snapshot.malformedFrames && !snapshot.oversizedFrames && !snapshot.omittedMessages
-            && !snapshot.messages.some(message => message.channel === "final")) {
-            this.currentFailure = { code: snapshot.serviceErrorCode };
+            && snapshot.doneMarker && !snapshot.incompleteFrame
+            && !snapshot.malformedFrames && !snapshot.oversizedFrames && !snapshot.omittedMessages) {
+            if (snapshot.serviceError && !snapshot.messages.some(message => message.channel === "final")) {
+              this.currentFailure = { code: snapshot.serviceErrorCode };
+            } else if (!snapshot.serviceError && (terminal === "finished" || terminal === "aborted")) {
+              const user = snapshot.messages.findLast(message => message.role === "user");
+              const finals = user ? snapshot.messages.filter(message =>
+                message.message > user.message && message.role === "assistant" && message.channel === "final") : [];
+              const lastFinal = finals.at(-1);
+              this.currentFinal = lastFinal?.status === "finished_successfully" && lastFinal.endTurn === true
+                && finals.filter(message => message.endTurn === true).length === 1;
+            }
           }
           this.emit(capture, snapshot);
           this.captures.delete(id);
@@ -312,6 +327,7 @@ export class ChatGptStreamDiagnostics {
   async dispose(): Promise<void> {
     this.generation += 1;
     this.currentFailure = undefined;
+    this.currentFinal = false;
     // A mid-submission reattach missed some network history. Observe for diagnostics
     // but do not attribute a terminal error until the next explicit Send.
     this.currentRequestCount = this.submission > 0 ? 2 : 0;
