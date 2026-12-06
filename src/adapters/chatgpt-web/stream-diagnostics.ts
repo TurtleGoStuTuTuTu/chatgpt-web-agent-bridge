@@ -14,6 +14,11 @@ const NETWORK_ERRORS = new Set([
   "net::ERR_CERT_AUTHORITY_INVALID", "net::ERR_CERT_DATE_INVALID", "net::ERR_CERT_COMMON_NAME_INVALID",
   "net::ERR_SSL_PROTOCOL_ERROR", "net::ERR_HTTP2_PROTOCOL_ERROR", "net::ERR_QUIC_PROTOCOL_ERROR",
 ]);
+// No provider-supplied free text or unknown code is retained.
+const SERVICE_ERROR_CODES = new Set([
+  "rate_limit_exceeded", "context_length_exceeded", "message_length_exceeds_limit",
+  "server_error", "internal_server_error", "service_unavailable", "overloaded",
+]);
 type MessageState = { message: number; role?: string; channel?: string; status?: string; endTurn?: boolean };
 const object = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -27,7 +32,7 @@ async function bounded<T>(operation: Promise<T>): Promise<T> {
   } finally { clearTimeout(timer); }
 }
 
-/** Diagnostic projection only. It never supplies completion, liveness, retry or tool authority. */
+/** Metadata only: never supplies answer text, completion, liveness, retry or tool authority. */
 export class ChatGptStreamProjection {
   private buffer = "";
   private discarding = false;
@@ -44,6 +49,7 @@ export class ChatGptStreamProjection {
   private messageSequence = 0;
   private done = false;
   private serviceError = false;
+  private serviceErrorCode?: string;
   private readonly formats = new Map<string, number>();
   private omittedFormats = 0;
 
@@ -66,6 +72,7 @@ export class ChatGptStreamProjection {
 
   snapshot() {
     return { frames: this.frames, doneMarker: this.done, serviceError: this.serviceError,
+      ...(this.serviceErrorCode ? { serviceErrorCode: this.serviceErrorCode } : {}),
       malformedFrames: this.malformed, unresolvedPatches: this.unresolved,
       oversizedFrames: this.oversized, omittedMessages: this.omittedMessages,
       incompleteFrame: this.discarding || this.buffer.trim().length > 0,
@@ -96,7 +103,15 @@ export class ChatGptStreamProjection {
       this.omittedFormats += 1;
     }
     this.formats.set(shape, (this.formats.get(shape) ?? 0) + 1);
-    if (event.error || event.error_code) this.serviceError = true;
+    if (event.error || event.error_code) {
+      this.serviceError = true;
+      for (const code of [event.error_code, object(event.error)?.code, object(event.error)?.error_code]) {
+        if (typeof code === "string" && SERVICE_ERROR_CODES.has(code)) {
+          this.serviceErrorCode ??= code;
+          break;
+        }
+      }
+    }
     if (object(event.message)) { this.message(event.message); return; }
     this.patch(event);
   }
@@ -192,10 +207,21 @@ export class ChatGptStreamDiagnostics {
   private submission = 0;
   private sequence = 0;
   private generation = 0;
+  private currentRequestCount = 0;
+  private currentFailure?: { code?: string };
 
   constructor(private readonly report: (state: Record<string, unknown>) => void) {}
 
-  begin(): void { this.submission += 1; }
+  begin(): void {
+    this.submission += 1;
+    this.currentRequestCount = 0;
+    this.currentFailure = undefined;
+  }
+
+  /** Only an unambiguous, terminal error in the current physical submission may fail it. */
+  terminalServiceFailure(): { code?: string } | undefined {
+    return this.currentRequestCount === 1 ? this.currentFailure : undefined;
+  }
 
   async attach(page: Page): Promise<void> {
     await this.dispose();
@@ -213,6 +239,7 @@ export class ChatGptStreamDiagnostics {
       session.on("Network.requestWillBeSent", event => {
         if (generation !== this.generation || !this.submission || event.frameId !== frameTree.frame.id || event.request.method !== "POST"
           || event.request.url !== "https://chatgpt.com/backend-api/f/conversation") return;
+        this.currentRequestCount += 1;
         if (this.captures.size >= 12) { this.report({ unavailable: true, reason: "request_limit" }); return; }
         this.captures.set(event.requestId, { request: ++this.sequence, submission: this.submission,
           projection: new ChatGptStreamProjection(), pending: [], pendingBytes: 0, streaming: false, unavailable: false });
@@ -251,7 +278,16 @@ export class ChatGptStreamDiagnostics {
         capture.networkError = networkError;
         void Promise.resolve(capture.enabling).then(() => {
           if (generation !== this.generation || this.captures.get(id) !== capture) return;
-          this.emit(capture); this.captures.delete(id);
+          const snapshot = capture.projection.snapshot();
+          if (capture.submission === this.submission && this.currentRequestCount === 1
+            && capture.status === 200 && capture.streaming && !capture.unavailable
+            && snapshot.serviceError && snapshot.doneMarker && !snapshot.incompleteFrame
+            && !snapshot.malformedFrames && !snapshot.oversizedFrames && !snapshot.omittedMessages
+            && !snapshot.messages.some(message => message.channel === "final")) {
+            this.currentFailure = { code: snapshot.serviceErrorCode };
+          }
+          this.emit(capture, snapshot);
+          this.captures.delete(id);
         });
       };
       session.on("Network.loadingFinished", event => finish(event.requestId, "finished"));
@@ -266,15 +302,19 @@ export class ChatGptStreamDiagnostics {
     }
   }
 
-  private emit(capture: Capture): void {
+  private emit(capture: Capture, snapshot = capture.projection.snapshot()): void {
     this.report({ request: capture.request, submission: capture.submission, status: capture.status,
       terminal: capture.terminal, unavailable: capture.unavailable || !capture.streaming,
       ...(capture.networkError ? { networkError: capture.networkError } : {}),
-      ...capture.projection.snapshot() });
+      ...snapshot });
   }
 
   async dispose(): Promise<void> {
     this.generation += 1;
+    this.currentFailure = undefined;
+    // A mid-submission reattach missed some network history. Observe for diagnostics
+    // but do not attribute a terminal error until the next explicit Send.
+    this.currentRequestCount = this.submission > 0 ? 2 : 0;
     for (const capture of this.captures.values()) {
       capture.terminal ??= "detached";
       this.emit(capture);

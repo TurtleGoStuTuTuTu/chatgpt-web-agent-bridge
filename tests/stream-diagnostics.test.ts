@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
+import { ChatGptBrowserWorker } from "../src/adapters/chatgpt-web/browser-worker";
 import { ChatGptStreamDiagnostics, ChatGptStreamProjection } from "../src/adapters/chatgpt-web/stream-diagnostics";
 
 const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
@@ -163,4 +164,75 @@ test("late events from a detached page cannot change a new page's capture with t
   await observer.dispose();
   expect(reports).toHaveLength(1);
   expect(reports[0]).toMatchObject({ terminal: "detached", unavailable: true, doneMarker: false });
+});
+
+test("only a finished, unambiguous current stream can signal a service failure; raw errors stay private", async () => {
+  const reports: any[] = [];
+  const session = new EventEmitter() as any;
+  const bodies: Record<string, string> = {};
+  session.send = async (method: string, args?: { requestId: string }) => method === "Page.getFrameTree"
+    ? { frameTree: { frame: { id: "main" } } }
+    : method === "Network.streamResourceContent" ? { bufferedData: Buffer.from(bodies[args!.requestId]!).toString("base64") } : {};
+  session.detach = async () => {};
+  const observer = new ChatGptStreamDiagnostics(value => reports.push(value));
+  try {
+    await observer.attach({ context: () => ({ newCDPSession: async () => session }) } as any);
+    const start = (id: string, data: string) => {
+      bodies[id] = data;
+      session.emit("Network.requestWillBeSent", { requestId: id, frameId: "main",
+        request: { method: "POST", url: "https://chatgpt.com/backend-api/f/conversation" } });
+      session.emit("Network.responseReceived", { requestId: id, response: { status: 200, mimeType: "text/event-stream" } });
+    };
+    const finish = async (id: string) => {
+      session.emit("Network.loadingFailed", { requestId: id, canceled: true, errorText: "net::ERR_ABORTED" });
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    const done = "data: [DONE]\n\n";
+    const error = frame({ error: { code: "server_error", message: "PRIVATE-free-text" } });
+    observer.begin();
+    start("primary", error + done);
+    expect(observer.terminalServiceFailure()).toBeUndefined();
+    await finish("primary");
+    expect(observer.terminalServiceFailure()).toEqual({ code: "server_error" });
+    expect(reports.at(-1)).toMatchObject({ serviceError: true, serviceErrorCode: "server_error" });
+    start("competing", "");
+    expect(observer.terminalServiceFailure()).toBeUndefined();
+    await finish("competing");
+    for (const [id, body] of [
+      ["no-done", error],
+      ["has-final", error + frame({ message: { ...message(), channel: "final", status: "finished_successfully" } }) + done],
+      ["aborted-without-error", done],
+      ["nested-data", frame({ p: "/message/content", o: "replace", v: { error: "PRIVATE-tool-data" } }) + done],
+    ]) {
+      observer.begin();
+      start(id!, body!);
+      await finish(id!);
+      expect(observer.terminalServiceFailure()).toBeUndefined();
+    }
+    observer.begin();
+    start("old", error + done);
+    observer.begin();
+    await finish("old");
+    expect(observer.terminalServiceFailure()).toBeUndefined();
+    start("unknown", frame({ error_code: "PRIVATE_SECRET_UNKNOWN_CODE" }) + done);
+    await finish("unknown");
+    expect(observer.terminalServiceFailure()).toEqual({ code: undefined });
+    expect(JSON.stringify(reports)).not.toContain("PRIVATE");
+  } finally { await observer.dispose(); }
+});
+
+
+test("an early upstream error can stop the assistant wait but cannot replace a bound reply", async () => {
+  const worker = Object.create(ChatGptBrowserWorker.prototype) as any;
+  worker.reconcileMultipartHistory = async () => {};
+  const hidden = { filter() { return this; }, last() { return this; }, isVisible: async () => false };
+  const page = { isClosed: () => false, locator: () => hidden };
+  const result = { turnIdentities: [], userIdentities: [], responseIdentities: [], visibleStopButtonCount: 0 };
+  worker.submissionDomState = async () => result;
+  const baseline = { initialTurnIdentities: [], domCache: {} };
+  const input = { active: () => false, progress: () => {}, checkMissingAnswer: () => { throw new Error("terminal upstream error"); } };
+  const wait = () => worker.waitForNewAssistantTurn(page, baseline, undefined, undefined, undefined, undefined, undefined, undefined, input);
+  await expect(wait()).rejects.toThrow("terminal upstream error");
+  worker.submissionDomState = async () => ({ ...result, responseIdentities: ["conversation-turn-assistant"] });
+  expect((await wait()).identity).toBe("conversation-turn-assistant");
 });
