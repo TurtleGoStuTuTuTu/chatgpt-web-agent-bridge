@@ -70,6 +70,7 @@ export class ChatGptStreamProjection {
   private messageSequence = 0;
   private done = false;
   private serviceError = false;
+  private explicitEarlyError = false;
   private serviceErrorCode?: string;
   private readonly formats = new Map<string, number>();
   private omittedFormats = 0;
@@ -89,6 +90,10 @@ export class ChatGptStreamProjection {
       this.discarding = true;
       this.buffer = this.buffer.slice(-3); // Retain a possible split CRLF delimiter only.
     }
+  }
+
+  hasExplicitErrorBeforeAnyMessage(): boolean {
+    return this.explicitEarlyError && this.messages.size === 0;
   }
 
   snapshot() {
@@ -127,6 +132,15 @@ export class ChatGptStreamProjection {
     this.formats.set(shape, (this.formats.get(shape) ?? 0) + 1);
     if (event.error || event.error_code) {
       this.serviceError = true;
+      // A protocol-level error may end the stream before ChatGPT sends [DONE].
+      // Only recognize an explicit top-level error, never a nested tool payload.
+      const error = object(event.error);
+      const nonempty = (value: unknown): boolean => typeof value === "string" && value.trim().length > 0;
+      if (event.p === undefined && event.o === undefined && event.v === undefined
+        && (nonempty(event.error_code) || nonempty(event.error)
+          || nonempty(error?.code) || nonempty(error?.error_code) || nonempty(error?.message))) {
+        this.explicitEarlyError = true;
+      }
       for (const code of [event.error_code, object(event.error)?.code, object(event.error)?.error_code]) {
         if (typeof code === "string" && SERVICE_ERROR_CODES.has(code)) {
           this.serviceErrorCode ??= code;
@@ -356,11 +370,14 @@ export class ChatGptStreamDiagnostics {
           const snapshot = capture.projection.snapshot();
           if (capture.submission === this.submission && this.currentRequestCount === 1
             && capture.status === 200 && capture.streaming && !capture.unavailable
-            && snapshot.doneMarker && !snapshot.incompleteFrame
+            && !snapshot.incompleteFrame
             && !snapshot.malformedFrames && !snapshot.oversizedFrames && !snapshot.omittedMessages) {
-            if (snapshot.serviceError && !snapshot.messages.some(message => message.channel === "final")) {
+            const endedOnEarlyError = capture.projection.hasExplicitErrorBeforeAnyMessage()
+              && (terminal === "finished" || (terminal === "aborted" && networkError === "net::ERR_ABORTED"));
+            if (snapshot.serviceError && (snapshot.doneMarker || endedOnEarlyError)
+              && !snapshot.messages.some(message => message.channel === "final")) {
               this.currentFailure = { code: snapshot.serviceErrorCode };
-            } else if (!snapshot.serviceError && (terminal === "finished" || terminal === "aborted")) {
+            } else if (snapshot.doneMarker && !snapshot.serviceError && (terminal === "finished" || terminal === "aborted")) {
               const user = snapshot.messages.findLast(message => message.role === "user");
               const finals = user ? snapshot.messages.filter(message =>
                 message.message > user.message && message.role === "assistant" && message.channel === "final") : [];

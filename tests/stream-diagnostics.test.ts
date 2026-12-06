@@ -199,8 +199,28 @@ test("only a finished, unambiguous current stream can signal a service failure; 
     start("competing", "");
     expect(observer.terminalServiceFailure()).toBeUndefined();
     await finish("competing");
+    for (const [id, body, loadedNormally] of [
+      ["early-abort", frame({ type: "delta_encoding", v: "v1" }) + error, false],
+      ["early-close", frame({ error: "PRIVATE-free-text", error_code: "PRIVATE-unknown-code" }), true],
+    ] as const) {
+      observer.begin();
+      start(id, body);
+      expect(observer.terminalServiceFailure()).toBeUndefined();
+      if (loadedNormally) {
+        session.emit("Network.loadingFinished", { requestId: id });
+        await new Promise(resolve => setImmediate(resolve));
+      } else {
+        await finish(id);
+      }
+      expect(observer.terminalServiceFailure()).toEqual({ code: loadedNormally ? undefined : "server_error" });
+      expect(observer.hasFinishedFinal()).toBeFalse();
+      expect(observer.takeCompletedReply()).toBeUndefined();
+    }
     for (const [id, body] of [
-      ["no-done", error],
+      ["partial-error", error.trimEnd() + "\n"],
+      ["message-before-error", frame({ message: message() }) + error],
+      ["truthy-non-error", frame({ error: true })],
+      ["patch-top-level-error", frame({ error: "PRIVATE-tool-data", p: "/message/content", o: "append", v: "text" })],
       ["has-final", error + frame({ message: { ...message(), channel: "final", status: "finished_successfully" } }) + done],
       ["aborted-without-error", done],
       ["nested-data", frame({ p: "/message/content", o: "replace", v: { error: "PRIVATE-tool-data" } }) + done],
@@ -236,6 +256,10 @@ test("only a finished, unambiguous current stream can signal a service failure; 
       await finish(id);
       expect(observer.hasFinishedFinal()).toBe(finished);
     }
+    observer.begin();
+    start("early-error-with-transport-failure", error);
+    await finish("early-error-with-transport-failure", false);
+    expect(observer.terminalServiceFailure()).toBeUndefined();
     observer.begin();
     start("http2-failure", user + final.replace("finished_successfully", "in_progress"));
     await finish("http2-failure", false);
