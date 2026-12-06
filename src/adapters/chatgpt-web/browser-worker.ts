@@ -2780,7 +2780,7 @@ export class ChatGptBrowserWorker {
     graceMs: number = CHATGPT_RESPONSE_DOM_GRACE_MS,
     completionTracker?: ChatGptCompletionTracker,
     recoverObservation?: ChatGptObservationRecovery,
-    generation?: { active(): boolean; progress(): void; checkFailure?(): Promise<void> },
+    generation?: { active(): boolean; progress(): void; checkFailure?(): Promise<void>; checkMissingAnswer?(): void },
   ): Promise<ChatGptAssistantTurnBinding> {
     let observationPage = page;
     let observationBaseline = baseline;
@@ -2868,6 +2868,9 @@ export class ChatGptBrowserWorker {
         locator: observationPage.locator(chatGptAssistantTurnSelector(identity)),
         acceptedTurnIdentities: state.turnIdentities,
       };
+      if (!chatGptExternalProgressSuppressesDomHealth(progress, Date.now())) {
+        generation?.checkMissingAnswer?.();
+      }
       // The power UI can expose Stop for a long reasoning phase before mounting any assistant
       // node. Fresh generation evidence extends only DOM grace, never the caller's deadline.
       if (state.visibleStopButtonCount > 0 || generation?.active()) {
@@ -3555,7 +3558,7 @@ export class ChatGptBrowserWorker {
     abortSignal?: AbortSignal,
     externalProgress?: ChatGptTurnProgressReader,
     completionTracker = new ChatGptCompletionTracker(),
-    generation?: { active(): boolean; progress(): void; checkFailure?(): Promise<void> },
+    generation?: { active(): boolean; progress(): void; checkFailure?(): Promise<void>; checkMissingAnswer?(): void },
   ): Promise<ChatGptAssistantTurnBinding> {
     // A staged message may briefly create an assistant shell and then replace it while ChatGPT
     // ingests the attached context. The ordinary 60-second missing-response verdict would cut the
@@ -5316,7 +5319,19 @@ export class ChatGptBrowserWorker {
             return recovered;
           }
           : undefined,
-        generation,
+        {
+          ...generation,
+          checkMissingAnswer: () => {
+            const failure = streamDiagnostics.terminalServiceFailure();
+            if (!failure) return;
+            throw new ChatGptWebAdapterError(
+              "ChatGPT reported a service error before returning an answer"
+              + (failure.code ? ` (${failure.code}).` : ".")
+              + " The bridge did not resend the prompt. Check the ChatGPT tab before retrying.",
+              { status: 502, errorType: "server_error", code: "chatgpt_upstream_service_error", retryable: false },
+            );
+          },
+        },
       );
       await diagnostics.capture(page, "send-accepted");
 
