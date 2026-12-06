@@ -2,6 +2,7 @@ import type { CDPSession, Page } from "playwright-core";
 
 const MAX_FRAME_CHARS = 256_000;
 const MAX_MESSAGES = 32;
+const MAX_RECOVERED_TEXT_CHARS = 32_000;
 const ROLES = new Set(["assistant", "user", "tool", "system"]);
 const CHANNELS = new Set(["analysis", "commentary", "final", "summary", "notification", "justify", "confidence"]);
 const STATUSES = new Set(["in_progress", "finished_successfully", "finished_partial", "error"]);
@@ -32,13 +33,33 @@ async function bounded<T>(operation: Promise<T>): Promise<T> {
   } finally { clearTimeout(timer); }
 }
 
-/** Metadata only: never supplies answer text or authorizes completion, resubmission or tools. */
+/** Logs are metadata only. Optional final text is held in memory for the owning compatibility request. */
 export class ChatGptStreamProjection {
   private buffer = "";
   private discarding = false;
   private readonly decoder = new TextDecoder();
   private readonly messages = new Map<string, MessageState>();
   private current?: MessageState;
+  private readonly finalText = new Map<number, string>();
+  private textTainted = false;
+
+  constructor(private readonly collectFinalText = false) {}
+
+  /** Return only an explicit, complete public-text sequence; never guess missing text or authorship. */
+  completedReply(): string | undefined {
+    if (!this.collectFinalText || this.textTainted || !this.done || this.serviceError
+      || this.malformed || this.oversized || this.omittedMessages || this.discarding || this.buffer.trim()) return;
+    const messages = [...this.messages.values()];
+    const users = messages.filter(m => m.role === "user");
+    if (users.length !== 1) return;
+    const finals = messages.filter(m => m.message > users[0]!.message && m.role === "assistant" && m.channel === "final");
+    if (!finals.length || !finals.every((m, i) => m.status === "finished_successfully"
+      && m.endTurn === (i === finals.length - 1) && this.finalText.has(m.message))) return;
+    const parts = finals.map(m => this.finalText.get(m.message)!).filter(t => t.trim());
+    // Multiple nonempty messages can be revisions, not pieces. Until the service gives
+    // an unambiguous relationship, only one nonempty final message is recoverable.
+    if (parts.length === 1) return parts[0];
+  }
   private path?: string;
   private operation?: string;
   private frames = 0;
@@ -86,6 +107,7 @@ export class ChatGptStreamProjection {
       .map(line => line.slice(5).replace(/^ /, "")).join("\n");
     if (!data) return;
     if (data === "[DONE]") { this.done = true; return; }
+    if (this.done) this.textTainted = true;
     this.frames += 1;
     let value: unknown;
     try { value = JSON.parse(data); } catch { this.malformed += 1; return; }
@@ -126,7 +148,9 @@ export class ChatGptStreamProjection {
     let state = this.messages.get(message.id);
     if (!state) {
       if (this.messages.size >= MAX_MESSAGES) {
-        this.messages.delete(this.messages.keys().next().value!);
+        const oldest = this.messages.keys().next().value!;
+        this.finalText.delete(this.messages.get(oldest)!.message);
+        this.messages.delete(oldest);
         this.omittedMessages += 1;
       }
       state = { message: ++this.messageSequence };
@@ -137,10 +161,22 @@ export class ChatGptStreamProjection {
     this.field("/message/channel", message.channel);
     this.field("/message/status", message.status);
     this.field("/message/end_turn", message.end_turn);
+    if (!this.collectFinalText) return;
+    if (state.role !== "assistant" || state.channel !== "final" || message.recipient !== "all"
+      || object(message.metadata)?.is_visually_hidden_from_conversation === true) {
+      this.finalText.delete(state.message);
+      return;
+    }
+    const content = object(message.content);
+    if (content?.content_type === "text" && Array.isArray(content.parts)
+      && content.parts.length <= 1 && (content.parts.length === 0 || typeof content.parts[0] === "string")
+      && (content.parts[0]?.length ?? 0) <= MAX_RECOVERED_TEXT_CHARS) {
+      this.finalText.set(state.message, content.parts[0] ?? "");
+    } else this.finalText.delete(state.message);
   }
 
   private patch(event: Record<string, unknown>, depth = 0, previousPath = this.path, previousOperation = this.operation): void {
-    if (depth > 8) { this.unresolved += 1; return; }
+    if (depth > 8) { this.textTainted = true; this.unresolved += 1; return; }
     const path = typeof event.p === "string" ? event.p : previousPath;
     const operation = typeof event.o === "string" ? event.o : previousOperation;
     // A patch array has its own path/operation context. Its last child must not
@@ -156,21 +192,37 @@ export class ChatGptStreamProjection {
           childOperation = typeof child.o === "string" ? child.o : childOperation;
           this.patch(child, depth + 1, childPath, childOperation);
         }
-        else this.unresolved += 1;
+        else { this.textTainted = true; this.unresolved += 1; }
       }
-      if (event.v.length > 256) this.unresolved += event.v.length - 256;
+      if (event.v.length > 256) {
+        this.textTainted = true;
+        this.unresolved += event.v.length - 256;
+      }
       return;
     }
     if (!Object.hasOwn(event, "v")) return;
     const value = object(event.v);
     if (value?.message && (path === "" || path === undefined)) { this.message(value.message); return; }
     if (path === "/message" && value) { this.message(value); return; }
+    if (this.collectFinalText && this.current?.channel === "final") {
+      const key = this.current.message;
+      if (path === "/message/content/parts/0" && typeof event.v === "string"
+        && (operation === "append" || operation === "replace" || operation === "add") && this.finalText.has(key)) {
+        const text = operation === "append" ? this.finalText.get(key)! + event.v : event.v;
+        if (text.length <= MAX_RECOVERED_TEXT_CHARS) this.finalText.set(key, text);
+        else this.finalText.delete(key);
+      } else if (!path || path === "/message" || path.startsWith("/message/content")
+        || path.startsWith("/message/recipient") || path === "/message/author"
+        || path === "/message/metadata" || path.startsWith("/message/metadata/is_visually_hidden")) {
+        this.finalText.delete(key);
+      }
+    }
     if (path === undefined || operation === undefined) { this.unresolved += 1; return; }
     if (operation !== "replace" && operation !== "add" && operation !== "append") {
       this.unresolved += 1;
       return;
     }
-    // Text, citations, tool arguments and arbitrary keys are never retained.
+    // The diagnostic projection never stores content or arbitrary keys.
     // Value-only deltas inherit only an explicitly observed path and operation.
     if (["/message/author/role", "/message/channel", "/message/status", "/message/end_turn"].includes(path)) {
       if (operation === "append") { this.unresolved += 1; return; }
@@ -188,8 +240,15 @@ export class ChatGptStreamProjection {
     }
     const [key, allowed] = path === "/message/author/role" ? ["role", ROLES] as const
       : path === "/message/channel" ? ["channel", CHANNELS] as const : ["status", STATUSES] as const;
-    if (typeof value === "string" && allowed.has(value)) this.current[key] = value;
-    else this.unresolved += 1;
+    if (typeof value === "string" && allowed.has(value)) {
+      if ((key === "role" || key === "channel") && this.current[key] !== value) {
+        this.finalText.delete(this.current.message);
+      }
+      this.current[key] = value;
+    } else {
+      this.finalText.delete(this.current.message);
+      this.unresolved += 1;
+    }
   }
 }
 
@@ -210,14 +269,16 @@ export class ChatGptStreamDiagnostics {
   private currentRequestCount = 0;
   private currentFailure?: { code?: string };
   private currentFinal = false;
+  private currentReply?: string;
 
-  constructor(private readonly report: (state: Record<string, unknown>) => void) {}
+  constructor(private readonly report: (state: Record<string, unknown>) => void, private readonly collectFinalText = false) {}
 
   begin(): void {
     this.submission += 1;
     this.currentRequestCount = 0;
     this.currentFailure = undefined;
     this.currentFinal = false;
+    this.currentReply = undefined;
   }
 
   /** Only an unambiguous, terminal error in the current physical submission may fail it. */
@@ -228,6 +289,12 @@ export class ChatGptStreamDiagnostics {
   /** A signal to re-observe the DOM, not evidence that the DOM answer is safe to deliver. */
   hasFinishedFinal(): boolean {
     return this.currentRequestCount === 1 && this.currentFinal;
+  }
+
+  takeCompletedReply(): string | undefined {
+    const reply = this.currentRequestCount === 1 ? this.currentReply : undefined;
+    this.currentReply = undefined;
+    return reply;
   }
 
   async attach(page: Page): Promise<void> {
@@ -247,9 +314,10 @@ export class ChatGptStreamDiagnostics {
         if (generation !== this.generation || !this.submission || event.frameId !== frameTree.frame.id || event.request.method !== "POST"
           || event.request.url !== "https://chatgpt.com/backend-api/f/conversation") return;
         this.currentRequestCount += 1;
+        if (this.currentRequestCount > 1) this.currentReply = undefined;
         if (this.captures.size >= 12) { this.report({ unavailable: true, reason: "request_limit" }); return; }
         this.captures.set(event.requestId, { request: ++this.sequence, submission: this.submission,
-          projection: new ChatGptStreamProjection(), pending: [], pendingBytes: 0, streaming: false, unavailable: false });
+          projection: new ChatGptStreamProjection(this.collectFinalText), pending: [], pendingBytes: 0, streaming: false, unavailable: false });
       });
       session.on("Network.responseReceived", event => {
         if (generation !== this.generation) return;
@@ -299,6 +367,9 @@ export class ChatGptStreamDiagnostics {
               const lastFinal = finals.at(-1);
               this.currentFinal = lastFinal?.status === "finished_successfully" && lastFinal.endTurn === true
                 && finals.filter(message => message.endTurn === true).length === 1;
+              if (this.currentFinal && (terminal === "finished" || networkError === "net::ERR_ABORTED")) {
+                this.currentReply = capture.projection.completedReply();
+              }
             }
           }
           this.emit(capture, snapshot);
@@ -328,6 +399,7 @@ export class ChatGptStreamDiagnostics {
     this.generation += 1;
     this.currentFailure = undefined;
     this.currentFinal = false;
+    this.currentReply = undefined;
     // A mid-submission reattach missed some network history. Observe for diagnostics
     // but do not attribute a terminal error until the next explicit Send.
     this.currentRequestCount = this.submission > 0 ? 2 : 0;

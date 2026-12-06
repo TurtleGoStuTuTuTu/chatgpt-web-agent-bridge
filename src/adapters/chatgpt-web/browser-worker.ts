@@ -869,6 +869,8 @@ export interface BrowserTurn {
   onCommentary?: (text: string, continuation?: boolean) => void;
   /** Read structured compatibility replies as literal browser text, not Markdown. */
   literalClientToolReply?: boolean;
+  /** Only the managed-browser Chat Completions route may recover a complete public reply from its stream. */
+  allowStreamReplyRecovery?: boolean;
   /** Append-only, structurally stable final-answer chunks. */
   onTextDelta: (delta: string) => void;
   /** Proven current-turn MCP activity; never response content or completion. */
@@ -883,6 +885,17 @@ export interface BrowserTurn {
   /** Require and remove the private Luna checkpoint tail from the visible Markdown stream. */
   captureLunaCheckpoint?: boolean;
   onLunaCheckpoint?: (captured: CapturedChatGptLunaCheckpoint) => void;
+}
+
+export function isRecoverableChatGptCompatibilityAnswer(text: string, literalToolReply?: boolean): boolean {
+  if (!literalToolReply) return true;
+  // Missing DOM is not permission to release a tool call. Allow only a final
+  // answer, and leave it as literal JSON for the usual schema validator.
+  try {
+    const value = JSON.parse(text.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, "$1"));
+    return value !== null && typeof value === "object"
+      && typeof value.answer === "string" && Array.isArray(value.calls) && value.calls.length === 0;
+  } catch { return false; }
 }
 
 export function chatGptFinalAnswerBuffer(turn: Pick<BrowserTurn, "compaction" | "literalClientToolReply">): ChatGptMarkdownBuffer {
@@ -4842,9 +4855,12 @@ export class ChatGptBrowserWorker {
     const originalAbortSignal = turn.abortSignal;
     const rejectionAbort = new AbortController();
     const submissionRejection = new ChatGptSubmissionRejectionObserver(error => rejectionAbort.abort(error));
+    const streamReplyRecovery = turn.allowStreamReplyRecovery === true
+      && this.config.browserHost === "managed-chrome" && !requestedMode.localTools
+      && !reuseConversation && !prepared.multipart && !turn.compaction && !turn.captureLunaCheckpoint;
     const streamDiagnostics = new ChatGptStreamDiagnostics(state => {
       console.info(`[chatgpt-web] stream_lifecycle ${JSON.stringify({ traceId: turn.traceId, ...state })}`);
-    });
+    }, streamReplyRecovery);
     let lastGenerationProgress = 0;
     const generation = {
       active: () => submissionRejection.hasActiveResponse(),
@@ -5369,7 +5385,9 @@ export class ChatGptBrowserWorker {
       const checkpointStream = turn.captureLunaCheckpoint
         ? new ChatGptLunaCheckpointStream()
         : undefined;
+      let answerEmitted = false;
       const emitMarkdownDelta = (delta: string): void => {
+        if (delta) answerEmitted = true;
         const visible = checkpointStream ? checkpointStream.push(delta) : delta;
         if (visible) turn.onTextDelta(visible);
       };
@@ -5559,6 +5577,17 @@ export class ChatGptBrowserWorker {
                 domHealthTracker.restartEmptyCompletionGrace();
                 await new Promise(resolveSleep => setTimeout(resolveSleep, 250));
                 continue;
+              }
+            }
+            if (streamReplyRecovery && !mode.localTools && !answerEmitted && !snapshot.visibleText
+              && snapshot.completionActionVisible && !running && !responseStreamActive
+              && !externalProgressLive && !externalToolCallsInFlight) {
+              const reply = streamDiagnostics.takeCompletedReply();
+              if (reply && isRecoverableChatGptCompatibilityAnswer(reply, turn.literalClientToolReply)) {
+                finalText = reply;
+                turn.onTextDelta(reply);
+                console.info(`[chatgpt-web] browser turn ${turn.traceId} recovered verified final text from the stream`);
+                break;
               }
             }
             throw chatGptResponseIncompleteError(domError);
