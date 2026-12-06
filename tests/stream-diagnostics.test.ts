@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { ChatGptBrowserWorker } from "../src/adapters/chatgpt-web/browser-worker";
+import { ChatGptBrowserWorker, isRecoverableChatGptCompatibilityAnswer } from "../src/adapters/chatgpt-web/browser-worker";
 import { ChatGptStreamDiagnostics, ChatGptStreamProjection } from "../src/adapters/chatgpt-web/stream-diagnostics";
 
 const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
@@ -260,4 +260,102 @@ test("an early upstream error can stop the assistant wait but cannot replace a b
   await expect(wait()).rejects.toThrow("terminal upstream error");
   worker.submissionDomState = async () => ({ ...result, responseIdentities: ["conversation-turn-assistant"] });
   expect((await wait()).identity).toBe("conversation-turn-assistant");
+});
+
+test("reconstructs the single public text answer surrounded by empty final records and tool activity", () => {
+  const input = [
+    { message: { id: "u", author: { role: "user" }, content: { parts: ["PRIVATE prompt"] } } },
+    { message: { id: "t", author: { role: "tool" }, content: { parts: ["PRIVATE tool result"] } } },
+    { message: { ...message("a"), channel: "final", status: "finished_successfully", end_turn: false,
+      recipient: "all", content: { content_type: "text", parts: [] } } },
+    { message: { ...message("b"), channel: "final", recipient: "all",
+      content: { content_type: "text", parts: ["Recovered"] } } },
+    { p: "", o: "patch", v: [
+      { p: "/message/content/parts/0", o: "append", v: " in" }, { v: " full." },
+      { p: "/message/status", o: "replace", v: "finished_successfully" },
+      { p: "/message/end_turn", v: false },
+    ] },
+    { message: { ...message("c"), channel: "final", status: "finished_successfully", end_turn: true,
+      recipient: "all", content: { content_type: "text", parts: [""] } } },
+  ];
+  const body = input.map(frame).join("") + "data: [DONE]\n\n";
+  const publish = new ChatGptStreamProjection(true);
+  publish.push(Buffer.from(body));
+  expect(publish.completedReply()).toBe("Recovered in full.");
+  expect(JSON.stringify(publish.snapshot())).not.toMatch(/Recovered|PRIVATE/);
+  const diagnosticsOnly = new ChatGptStreamProjection();
+  diagnosticsOnly.push(Buffer.from(body));
+  expect(diagnosticsOnly.completedReply()).toBeUndefined();
+});
+
+test("does not use text when the stream is truncated, conflicting, nonpublic, or ambiguous", () => {
+  const user = frame({ message: { id: "u", author: { role: "user" } } });
+  const final = (id: string, end_turn: boolean, recipient = "all", content_type = "text", parts: unknown[] = ["complete"]) =>
+    frame({ message: { ...message(id), channel: "final", status: "finished_successfully", end_turn,
+      recipient, content: { content_type, parts } } });
+  const done = "data: [DONE]\n\n";
+  for (const body of [
+    user + final("a", true),
+    user + final("a", false) + final("b", true) + done,
+    user + final("a", true, "connector") + done,
+    user + final("a", true, "all", "multimodal_text") + done,
+    user + final("a", true, "all", "text", [{ private: "non-text" }]) + done,
+    user + final("a", true) + frame({ o: "replace", p: "/message/content/parts/1", v: "unknown" }) + done,
+    user + final("a", true) + frame({ error: "upstream" }) + done,
+    user + final("a", true) + done + frame({ message: message("late") }),
+    user + user.replace('"u"', '"v"') + final("a", true) + done,
+  ]) {
+    const p = new ChatGptStreamProjection(true);
+    p.push(Buffer.from(body));
+    expect(p.completedReply()).toBeUndefined();
+  }
+});
+
+test("stream reply recovery can never release client tool calls", () => {
+  expect(isRecoverableChatGptCompatibilityAnswer('{"answer":"done","calls":[]}', true)).toBeTrue();
+  expect(isRecoverableChatGptCompatibilityAnswer('{"answer":"","calls":[{"name":"work","arguments":{}}]}', true)).toBeFalse();
+  expect(isRecoverableChatGptCompatibilityAnswer('{"answer":"truncated', true)).toBeFalse();
+});
+
+test("current-request recovery is one-shot and a new or competing submission invalidates it", async () => {
+  const session = new EventEmitter() as any;
+  const reports: any[] = [];
+  const body = frame({ message: { id: "u", author: { role: "user" } } })
+    + frame({ message: { ...message("f"), channel: "final", status: "finished_successfully", end_turn: true,
+      recipient: "all", content: { content_type: "text", parts: ["PRIVATE current reply"] } } })
+    + "data: [DONE]\n\n";
+  session.send = async (method: string) => method === "Page.getFrameTree" ? { frameTree: { frame: { id: "owned" } } }
+    : method === "Network.streamResourceContent" ? { bufferedData: Buffer.from(body).toString("base64") } : {};
+  session.detach = async () => {};
+  const observer = new ChatGptStreamDiagnostics(value => reports.push(value), true);
+  const request = (id: string, frameId = "owned") => {
+    session.emit("Network.requestWillBeSent", { requestId: id, frameId, request: {
+      method: "POST", url: "https://chatgpt.com/backend-api/f/conversation",
+    } });
+    session.emit("Network.responseReceived", { requestId: id, response: { status: 200, mimeType: "text/event-stream" } });
+  };
+  const finish = async (id: string) => {
+    session.emit("Network.loadingFailed", { requestId: id, canceled: true, errorText: "net::ERR_ABORTED" });
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  try {
+    await observer.attach({ context: () => ({ newCDPSession: async () => session }) } as any);
+    observer.begin();
+    request("foreign", "other-page");
+    await finish("foreign");
+    expect(observer.takeCompletedReply()).toBeUndefined();
+    request("first");
+    await finish("first");
+    expect(observer.takeCompletedReply()).toBe("PRIVATE current reply");
+    expect(observer.takeCompletedReply()).toBeUndefined();
+    observer.begin();
+    request("second");
+    await finish("second");
+    request("competing");
+    expect(observer.takeCompletedReply()).toBeUndefined();
+    observer.begin();
+    await finish("competing");
+    expect(observer.takeCompletedReply()).toBeUndefined();
+    expect(JSON.stringify(reports)).not.toContain("PRIVATE");
+  } finally { await observer.dispose(); }
 });

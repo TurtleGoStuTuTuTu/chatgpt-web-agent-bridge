@@ -731,6 +731,7 @@ export function createChatGptWebAdapter(
         reasoning: parsed.options.reasoning,
         ...(parsed._chatgptModelFamily ? { modelFamily: parsed._chatgptModelFamily } : {}),
         capabilities: turnCapabilities,
+        allowStreamReplyRecovery: parsed._clientChatCompletions === true,
         literalClientToolReply: parsed._clientChatCompletions === true
           && parsed.options.outputFormat?.strict === true
           && parsed.options.outputFormat.name === "client_tool_reply",
