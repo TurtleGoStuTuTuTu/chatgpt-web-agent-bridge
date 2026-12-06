@@ -422,6 +422,17 @@ export class ChatGptSubmissionRejectionObserver {
   private readonly onResponse = (response: Response): void => {
     if (!this.requests.delete(response.request())) return;
     const contentType = response.headers()["content-type"];
+    if (response.status() === 429) {
+      // This is the current owned conversation POST, not telemetry or another tab.
+      // No response body is necessary, and the bridge must not resend the prompt.
+      const error = new ChatGptWebAdapterError(
+        "ChatGPT rate limit: too many requests. Wait before sending another request.",
+        { status: 429, errorType: "rate_limit_error", code: "rate_limit_exceeded", retryable: false },
+      );
+      this.checks.push(Promise.resolve(error));
+      this.onRejected?.(error);
+      return;
+    }
     if (response.status() === 403 && response.headers()["cf-mitigated"]?.toLowerCase() === "challenge") {
       const error = new ChatGptWebAdapterError(
         "ChatGPT blocked this request with a browser security check. Open ChatGPT in the launcher, complete any check shown there, then retry.",
