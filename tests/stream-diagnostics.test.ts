@@ -183,8 +183,9 @@ test("only a finished, unambiguous current stream can signal a service failure; 
         request: { method: "POST", url: "https://chatgpt.com/backend-api/f/conversation" } });
       session.emit("Network.responseReceived", { requestId: id, response: { status: 200, mimeType: "text/event-stream" } });
     };
-    const finish = async (id: string) => {
-      session.emit("Network.loadingFailed", { requestId: id, canceled: true, errorText: "net::ERR_ABORTED" });
+    const finish = async (id: string, canceled = true) => {
+      session.emit("Network.loadingFailed", { requestId: id, canceled,
+        errorText: canceled ? "net::ERR_ABORTED" : "net::ERR_HTTP2_PROTOCOL_ERROR" });
       await new Promise(resolve => setImmediate(resolve));
     };
     const done = "data: [DONE]\n\n";
@@ -217,6 +218,30 @@ test("only a finished, unambiguous current stream can signal a service failure; 
     start("unknown", frame({ error_code: "PRIVATE_SECRET_UNKNOWN_CODE" }) + done);
     await finish("unknown");
     expect(observer.terminalServiceFailure()).toEqual({ code: undefined });
+    const user = frame({ message: { ...message("PRIVATE-user"), author: { role: "user" } } });
+    const tool = frame({ message: { ...message("PRIVATE-tool"), author: { role: "tool" } } });
+    const final = frame({ message: { ...message("PRIVATE-final"), channel: "final",
+      status: "finished_successfully", end_turn: true } });
+    for (const [id, body, finished] of [
+      ["tool-and-final", user + tool + final + done, true],
+      ["history-final", final + user + done, false],
+      ["unfinished", user + final, false],
+      ["newer-partial", user + final + frame({ message: { ...message("PRIVATE-later"),
+        channel: "final" } }) + done, false],
+      ["provider-error", user + error + final + done, false],
+    ] as const) {
+      observer.begin();
+      start(id, body);
+      expect(observer.hasFinishedFinal()).toBeFalse();
+      await finish(id);
+      expect(observer.hasFinishedFinal()).toBe(finished);
+    }
+    observer.begin();
+    start("http2-failure", user + final.replace("finished_successfully", "in_progress"));
+    await finish("http2-failure", false);
+    expect(observer.hasFinishedFinal()).toBeFalse();
+    expect(observer.terminalServiceFailure()).toBeUndefined();
+    expect(reports.at(-1)).toMatchObject({ terminal: "failed", networkError: "net::ERR_HTTP2_PROTOCOL_ERROR" });
     expect(JSON.stringify(reports)).not.toContain("PRIVATE");
   } finally { await observer.dispose(); }
 });

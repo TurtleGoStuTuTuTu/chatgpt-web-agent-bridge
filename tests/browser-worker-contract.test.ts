@@ -4202,6 +4202,27 @@ test("clearing the missing-response window preserves whether a response was ever
   expect(tracker.update(absent, 6_000)).toContain("response DOM disappeared");
 });
 
+test("re-observing a completed reply restarts only the empty-answer grace", () => {
+  const empty = {
+    responsePresent: true,
+    running: false,
+    currentText: "",
+    completionActionVisible: true,
+  };
+  const tracker = new ChatGptTurnDomHealthTracker(1_000, 500, 750);
+  expect(tracker.update(empty, 0)).toBeUndefined();
+  expect(tracker.update(empty, 500)).toContain("completed without a final answer");
+  tracker.restartEmptyCompletionGrace();
+  expect(tracker.update(empty, 750)).toBeUndefined();
+  expect(tracker.update(empty, 1_249)).toBeUndefined();
+  expect(tracker.update(empty, 1_250)).toContain("completed without a final answer");
+
+  const missing = { ...empty, responsePresent: false, completionActionVisible: false };
+  expect(tracker.update(missing, 1_500)).toBeUndefined();
+  tracker.restartEmptyCompletionGrace();
+  expect(tracker.update(missing, 2_500)).toContain("response DOM disappeared");
+});
+
 test("the launcher helper transport carries MCP progress into the out-of-process browser worker", () => {
   const client = readFileSync("src/adapters/chatgpt-web/launcher-helper-client.ts", "utf8");
   const helper = readFileSync("src/adapters/chatgpt-web/browser-helper-main.ts", "utf8");
