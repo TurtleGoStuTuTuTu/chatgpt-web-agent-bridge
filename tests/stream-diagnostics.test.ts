@@ -383,3 +383,59 @@ test("current-request recovery is one-shot and a new or competing submission inv
     expect(JSON.stringify(reports)).not.toContain("PRIVATE");
   } finally { await observer.dispose(); }
 });
+
+test("a size rejection in a stream ChatGPT cancels is forwarded only for the current submission (#1037)", async () => {
+  const rejections: number[] = [];
+  const reports: unknown[] = [];
+  const session = new EventEmitter() as any;
+  session.send = async (method: string) => method === "Page.getFrameTree"
+    ? { frameTree: { frame: { id: "main" } } }
+    : method === "Network.streamResourceContent" ? { bufferedData: "" } : {};
+  session.detach = async () => {};
+  let submission = 0;
+  const observer = new ChatGptStreamDiagnostics(value => reports.push(value), false, () => rejections.push(submission));
+  await observer.attach({ context: () => ({ newCDPSession: async () => session }) } as any);
+  const tooLarge = { error: "PRIVATE-localizable message", error_code: "input_too_large", error_reason: "last_user_message" };
+  const stream = async (requestId: string, event: unknown, canceled = true) => {
+    session.emit("Network.requestWillBeSent", { requestId, frameId: "main",
+      request: { method: "POST", url: "https://chatgpt.com/backend-api/f/conversation" } });
+    session.emit("Network.responseReceived", { requestId, response: { status: 200, mimeType: "text/event-stream" } });
+    await new Promise(resolve => setImmediate(resolve));
+    session.emit("Network.dataReceived", { requestId, data: Buffer.from(frame(event)).toString("base64") });
+    session.emit("Network.loadingFailed", { requestId, canceled, errorText: "net::ERR_ABORTED" });
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  observer.begin(); submission = 1;
+  for (const [id, event] of [
+    ["other-code", { ...tooLarge, error_code: "rate_limited" }],
+    ["other-reason", { ...tooLarge, error_reason: "conversation" }],
+    ["empty-message", { ...tooLarge, error: "" }],
+    ["nested", { v: tooLarge }],
+    ["patch", { ...tooLarge, p: "/message/content", o: "replace", v: "test" }],
+  ] as const) {
+    observer.begin();
+    await stream(id, event);
+  }
+  expect(rejections).toEqual([]);
+  observer.begin();
+  await stream("rejected", tooLarge);
+  expect(rejections).toEqual([1]);
+  observer.begin(); submission = 2;
+  await stream("transport-failure", tooLarge, false);
+  observer.begin();
+  await stream("first-of-two", {});
+  await stream("ambiguous", tooLarge);
+  expect(rejections).toEqual([1]);
+  // A stream from an earlier stage cannot classify the next Send.
+  session.emit("Network.requestWillBeSent", { requestId: "stale", frameId: "main",
+    request: { method: "POST", url: "https://chatgpt.com/backend-api/f/conversation" } });
+  session.emit("Network.responseReceived", { requestId: "stale", response: { status: 200, mimeType: "text/event-stream" } });
+  await new Promise(resolve => setImmediate(resolve));
+  session.emit("Network.dataReceived", { requestId: "stale", data: Buffer.from(frame(tooLarge)).toString("base64") });
+  observer.begin(); submission = 3;
+  session.emit("Network.loadingFailed", { requestId: "stale", canceled: true, errorText: "net::ERR_ABORTED" });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(rejections).toEqual([1]);
+  expect(JSON.stringify(reports)).not.toContain("PRIVATE");
+  await observer.dispose();
+});

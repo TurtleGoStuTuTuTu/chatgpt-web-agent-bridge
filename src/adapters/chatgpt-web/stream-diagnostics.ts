@@ -72,6 +72,7 @@ export class ChatGptStreamProjection {
   private serviceError = false;
   private explicitEarlyError = false;
   private serviceErrorCode?: string;
+  private sizeRejection = false;
   private readonly formats = new Map<string, number>();
   private omittedFormats = 0;
 
@@ -95,6 +96,9 @@ export class ChatGptStreamProjection {
   hasExplicitErrorBeforeAnyMessage(): boolean {
     return this.explicitEarlyError && this.messages.size === 0;
   }
+
+  /** #1037: ChatGPT can cancel the stream right after this event, so it never finishes normally. */
+  hasSizeRejection(): boolean { return this.sizeRejection; }
 
   snapshot() {
     return { frames: this.frames, doneMarker: this.done, serviceError: this.serviceError,
@@ -148,6 +152,10 @@ export class ChatGptStreamProjection {
         }
       }
     }
+    // These are top-level service fields, not model text or a localized error message.
+    if (event.p === undefined && event.o === undefined && event.v === undefined
+      && event.error_code === "input_too_large" && event.error_reason === "last_user_message"
+      && typeof event.error === "string" && event.error.length > 0) this.sizeRejection = true;
     if (object(event.message)) { this.message(event.message); return; }
     this.patch(event);
   }
@@ -285,7 +293,11 @@ export class ChatGptStreamDiagnostics {
   private currentFinal = false;
   private currentReply?: string;
 
-  constructor(private readonly report: (state: Record<string, unknown>) => void, private readonly collectFinalText = false) {}
+  constructor(
+    private readonly report: (state: Record<string, unknown>) => void,
+    private readonly collectFinalText = false,
+    private readonly onSizeRejection?: () => void,
+  ) {}
 
   begin(): void {
     this.submission += 1;
@@ -372,6 +384,11 @@ export class ChatGptStreamDiagnostics {
             && capture.status === 200 && capture.streaming && !capture.unavailable
             && !snapshot.incompleteFrame
             && !snapshot.malformedFrames && !snapshot.oversizedFrames && !snapshot.omittedMessages) {
+            if (capture.projection.hasSizeRejection()
+              && (terminal === "finished" || (terminal === "aborted" && networkError === "net::ERR_ABORTED"))
+              && !snapshot.messages.some(message => message.channel === "final")) {
+              this.onSizeRejection?.();
+            }
             const endedOnEarlyError = capture.projection.hasExplicitErrorBeforeAnyMessage()
               && (terminal === "finished" || (terminal === "aborted" && networkError === "net::ERR_ABORTED"));
             if (snapshot.serviceError && (snapshot.doneMarker || endedOnEarlyError)
