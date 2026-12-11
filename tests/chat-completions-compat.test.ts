@@ -168,3 +168,92 @@ test("confirmed browser security check propagates across compatibility clients w
   expect(sse).not.toContain("data: [DONE]");
   expect(sse).not.toContain('"finish_reason":"stop"');
 });
+
+test("compat streaming reads on demand and cancels upstream when a slow client leaves", async () => {
+  let pulls = 0;
+  let cancelled: unknown;
+  let resolveCancel!: () => void;
+  const stopped = new Promise<void>(resolve => { resolveCancel = resolve; });
+  const encoder = new TextEncoder();
+  const upstream = new ReadableStream<Uint8Array>({
+    pull(source) {
+      // Finite even when run against an eager/buggy reader.
+      if (pulls === 128) { source.close(); return; }
+      ++pulls;
+      source.enqueue(encoder.encode('data: {"type":"response.output_text.delta","delta":"x"}\n\n'));
+    },
+    cancel(reason) { cancelled = reason; resolveCancel(); },
+  }, { highWaterMark: 0 });
+  const response = await chatCompatRequest(request({ ...prompt, stream: true }), config,
+    async () => new Response(upstream), token);
+  const reader = response.body!.getReader();
+  const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+  try {
+    await tick();
+    expect(pulls).toBe(0);
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain('"role":"assistant"');
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain('"content":"x"');
+    await tick();
+    // At most the one delta awaiting its consumer, never an unbounded upstream drain.
+    expect(pulls).toBeLessThanOrEqual(2);
+    const paused = pulls;
+    await tick();
+    expect(pulls).toBe(paused);
+  } finally {
+    await reader.cancel("client left");
+  }
+  await stopped;
+  expect(cancelled).toBe("client left");
+});
+
+test("cancelling while upstream is silent releases its pending read", async () => {
+  let requestStarted!: () => void;
+  let resolveCancel!: () => void;
+  const started = new Promise<void>(resolve => { requestStarted = resolve; });
+  const stopped = new Promise<void>(resolve => { resolveCancel = resolve; });
+  const upstream = new ReadableStream<Uint8Array>({
+    pull() { requestStarted(); },
+    cancel() { resolveCancel(); },
+  }, { highWaterMark: 0 });
+  const response = await chatCompatRequest(request({ ...prompt, stream: true }), config,
+    async () => new Response(upstream), token);
+  const reader = response.body!.getReader();
+  await reader.read(); // assistant role
+  await started;
+  await reader.cancel("client left");
+  await stopped;
+});
+
+test("compat streams split UTF-8 deltas, heartbeats and one terminal event in order", async () => {
+  const lines = [
+    { type: "response.heartbeat" },
+    { type: "response.output_text.delta", delta: "🟢" },
+    { type: "response.output_text.delta", delta: "OK" },
+    { type: "response.completed", response: {} },
+  ];
+  const bytes = new TextEncoder().encode(lines.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""));
+  let offset = 0;
+  const upstream = new ReadableStream<Uint8Array>({
+    pull(source) {
+      if (offset >= bytes.length) { source.close(); return; }
+      source.enqueue(bytes.slice(offset, ++offset));
+    },
+  }, { highWaterMark: 0 });
+  const response = await chatCompatRequest(request({ ...prompt, stream: true }), config,
+    async () => new Response(upstream), token);
+  const frames = (await response.text()).trim().split("\n\n");
+  expect(frames[1]).toBe(": keepalive");
+  expect(frames[2]).toContain('"content":"🟢"');
+  expect(frames[3]).toContain('"content":"OK"');
+  expect(frames[4]).toContain('"finish_reason":"stop"');
+  expect(frames.slice(5)).toEqual(["data: [DONE]"]);
+});
+
+test("truncated compatibility streams signal an error rather than success", async () => {
+  const response = await chatCompatRequest(request({ ...prompt, stream: true }), config,
+    async () => new Response('data: {"type":"response.output_text.delta","delta":"partial"}\n\n'), token);
+  const body = await response.text();
+  expect(body).toContain('"content":"partial"');
+  expect(body).toContain("Browser stream closed without a terminal event");
+  expect(body).not.toContain("data: [DONE]");
+});

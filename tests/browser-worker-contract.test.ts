@@ -1742,28 +1742,33 @@ test("connector verification preserves the host-refreshed catalog evidence", asy
   }
 });
 
-for (const captureScreenshots of [false, true]) test(`connector failure persists safe checkpoints with opt-in screenshots (${captureScreenshots})`, async () => {
+for (const mode of [undefined, "structural", "1"]) test(`connector failure persists safe checkpoints with diagnostic mode ${mode ?? "default"}`, async () => {
   const diagnosticsRoot = mkdtempSync(join(tmpdir(), "cgw-connector-verification-"));
   const previousCapture = process.env.CODEX_CHATGPT_WEB_BROWSER_DIAGNOSTICS;
-  if (captureScreenshots) process.env.CODEX_CHATGPT_WEB_BROWSER_DIAGNOSTICS = "1";
+  if (mode) process.env.CODEX_CHATGPT_WEB_BROWSER_DIAGNOSTICS = mode;
   else delete process.env.CODEX_CHATGPT_WEB_BROWSER_DIAGNOSTICS;
   let screenshots = 0;
+  let diagnosticProbes = 0;
   const page = {
     screenshot: async () => { screenshots += 1; return Buffer.from("diagnostic screenshot fixture"); },
-    evaluate: async () => ({
-      url: "https://chatgpt.com/c/private-conversation",
-      title: "private task title",
-      viewport: { width: 800, height: 600 },
-      surfaceId: null,
-      bodyTextChars: 0,
-      composer: { visibleCount: 1, textChars: [6], selectedConnectors: [] },
-      effortControls: [],
-      effortItems: [],
-      menus: [],
-      connectorRows: [],
-      overlays: [],
-      turns: { user: 0, assistant: [] },
-    }),
+    locator: () => ({ evaluateAll: async () => { ++diagnosticProbes; return []; } }),
+    evaluate: async () => {
+      ++diagnosticProbes;
+      return {
+        url: "https://chatgpt.com/c/private-conversation",
+        title: "private task title",
+        viewport: { width: 800, height: 600 },
+        surfaceId: null,
+        bodyTextChars: 0,
+        composer: { visibleCount: 1, textChars: [6], selectedConnectors: [] },
+        effortControls: [],
+        effortItems: [],
+        menus: [],
+        connectorRows: [],
+        overlays: [],
+        turns: { user: 0, assistant: [] },
+      };
+    },
   };
   const failure = new Error("connector proof failed");
   const verifyConnectorExclusive = (ChatGptBrowserWorker.prototype as unknown as {
@@ -1787,7 +1792,8 @@ for (const captureScreenshots of [false, true]) test(`connector failure persists
     expect(traceDirectory).toStartWith("verify_contract_trace-");
     const files = readdirSync(join(diagnosticsRoot, traceDirectory!));
     expect(JSON.parse(readFileSync(join(diagnosticsRoot, traceDirectory!, ".trace-state"), "utf8")).status).toBe("failed");
-    expect(screenshots).toBe(captureScreenshots ? 4 : 0);
+    expect(screenshots).toBe(mode === "1" ? 4 : 0);
+    expect(diagnosticProbes).toBe(mode ? 16 : 4);
     expect(files.filter(name => name.endsWith(".png"))).toHaveLength(screenshots);
     const checkpoints = files
       .filter(name => name.endsWith(".json"))
@@ -1799,6 +1805,7 @@ for (const captureScreenshots of [false, true]) test(`connector failure persists
       "connector-mention-triggered",
       "connector-verification-failed",
     ]);
+    expect(checkpoints[0].state !== undefined).toBe(Boolean(mode));
     expect(checkpoints.at(-1)).toMatchObject({
       traceId: "verify_contract_trace",
       error: "connector proof failed",
