@@ -28,6 +28,7 @@ jobs:
       - name: Start Chromium in the unprivileged container
         timeout-minutes: 3
         run: |
+          sh deploy/legacy-vnc-smoke.sh chatgpt-web-bridge:ci
           docker run --rm --init --network none --cap-drop ALL --security-opt no-new-privileges:true \
             --shm-size 1g --env DEBUG=pw:browser --entrypoint xvfb-run chatgpt-web-bridge:ci \
             -a bun /app/deploy/docker-smoke.ts
