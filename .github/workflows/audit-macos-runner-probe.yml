@@ -1,0 +1,23 @@
+name: macOS runner provisioning probe (not release CI)
+
+on:
+  push:
+    branches: [audit/macos-runner-probe-dec11]
+
+permissions: {}
+
+jobs:
+  runner-only:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-26, macos-15]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 3
+    steps:
+      - name: Report OS version and confirm arm64
+        shell: bash
+        run: |
+          sw_vers -productVersion
+          uname -m
+          test "$(uname -m)" = arm64
