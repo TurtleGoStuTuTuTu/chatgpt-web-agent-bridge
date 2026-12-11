@@ -25,6 +25,16 @@ jobs:
       - run: bun run typecheck
       - run: bun test tests/docker-gateway.test.ts tests/chat-completions-compat.test.ts tests/tailscale-serve.test.ts
       - run: docker build --tag chatgpt-web-bridge:ci .
+      - name: Probe Chromium's own sandbox under the stock Docker policy (offline)
+        timeout-minutes: 2
+        run: |
+          result=0
+          sh scripts/probe-chromium-sandbox.sh chatgpt-web-bridge:ci || result=$?
+          case "$result" in
+            0) echo 'Chromium sandbox probe: supported on this runner' >> "$GITHUB_STEP_SUMMARY" ;;
+            77) echo 'Chromium sandbox probe: unavailable under the stock policy. Production does not rely on it.' >> "$GITHUB_STEP_SUMMARY" ;;
+            *) exit "$result" ;;
+          esac
       - name: Start Chromium in the unprivileged container
         timeout-minutes: 3
         run: |
