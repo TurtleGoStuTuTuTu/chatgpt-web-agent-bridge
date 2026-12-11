@@ -4,16 +4,22 @@
 set -eu
 umask 077
 
+# Keep the service credentials in unexported shell variables until spawning the host.
+# This also protects short-lived helpers (openssl, mktemp, sed and sleep).
+unset password service_compat service_codex service_tunnel
 password=${CHATGPT_WEB_OPERATOR_PASSWORD:-}
-unset CHATGPT_WEB_OPERATOR_PASSWORD
+service_compat=${CHATGPT_WEB_COMPAT_TOKEN:-}
+service_codex=${CHATGPT_WEB_CODEX_TOKEN:-}
+service_tunnel=${CHATGPT_WEB_MCP_TUNNEL_ID:-}
+unset CHATGPT_WEB_OPERATOR_PASSWORD CHATGPT_WEB_COMPAT_TOKEN CHATGPT_WEB_CODEX_TOKEN CHATGPT_WEB_MCP_TUNNEL_ID VNC_PASSWORD VNC_PASSFILE
 case "$password" in
   *[!A-Za-z0-9_-]*|"")
     echo 'Set a separate random CHATGPT_WEB_OPERATOR_PASSWORD (43+ letters, digits, underscores or hyphens).' >&2
     exit 2 ;;
 esac
 if [ "${#password}" -lt 43 ] || [ "${#password}" -gt 128 ] \
-   || [ "$password" = "${CHATGPT_WEB_COMPAT_TOKEN:-}" ] \
-   || [ "$password" = "${CHATGPT_WEB_CODEX_TOKEN:-}" ]; then
+   || [ "$password" = "$service_compat" ] \
+   || [ "$password" = "$service_codex" ]; then
   echo 'Set a separate random CHATGPT_WEB_OPERATOR_PASSWORD (43-128 characters, different from agent tokens).' >&2
   exit 2
 fi
@@ -62,8 +68,10 @@ ws_pid=$!
 console_env nginx -e stderr -p "$runtime/" -c nginx.conf &
 nginx_pid=$!
 
-bun /app/deploy/docker-host.ts &
+CHATGPT_WEB_COMPAT_TOKEN="$service_compat" CHATGPT_WEB_CODEX_TOKEN="$service_codex" \
+  CHATGPT_WEB_MCP_TUNNEL_ID="$service_tunnel" bun /app/deploy/docker-host.ts &
 host_pid=$!
+unset service_compat service_codex service_tunnel
 # An unreachable operator desktop must not leave the bridge accepting requests or
 # claiming that a human can recover a held tab. No helper gets silently restarted.
 while kill -0 "$host_pid" 2>/dev/null; do

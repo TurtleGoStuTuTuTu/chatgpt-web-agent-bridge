@@ -19,6 +19,8 @@ start() {
   shift
   docker run -d --name "$name" --network "$network" --init --cap-drop ALL \
     --security-opt no-new-privileges:true --shm-size 1g \
+    --env CHATGPT_WEB_COMPAT_TOKEN=fixture-compat-display-test --env CHATGPT_WEB_CODEX_TOKEN=fixture-codex-display-test \
+    --env CHATGPT_WEB_MCP_TUNNEL_ID=fixture-tunnel-display-test \
     --mount "type=bind,source=$fixture,target=/app/deploy/docker-host.ts,readonly" \
     "$@" "$image" >/dev/null
   for i in $(seq 1 50); do
