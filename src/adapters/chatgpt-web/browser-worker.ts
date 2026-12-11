@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { challengeNavigation, challengeInterstitial, securityCheckError, operatorHandoff } from "./operator-handoff";
 import { observeChatGptAttachmentUploads } from "./attachment-upload";
 import { chatGptResponseStructureLogEntries, chatGptResponseStructures } from "./browser-response-structure";
 import { chatGptInteractionState } from "./browser-interaction-state";
@@ -198,58 +199,6 @@ const CHATGPT_DOM_REVISION_ATTRIBUTES = [
 const settleChatGptUi = (): Promise<void> => (
   new Promise(resolveSettle => setTimeout(resolveSettle, CHATGPT_UI_SETTLE_MS))
 );
-
-// Bounded recovery for a Cloudflare "Just a moment..." interstitial served instead of the
-// ChatGPT app during new-chat preparation. Reload-and-retry only while pre-submission: this
-// code path never runs after Send, so a recovery reload cannot discard submitted work. The
-// desktop launcher uses the same reload-on-challenge idea (but refuses mid-turn).
-const CHATGPT_CF_RECOVERY_DELAY_MS = 1_500;
-const CHATGPT_CF_RECOVERY_MAX_ATTEMPTS = 3;
-
-async function isCloudflareChallengePage(page: Page): Promise<boolean> {
-  try {
-    if (/just a moment/i.test(await page.title())) return true;
-    const markers = page.locator('iframe[src*="challenges.cloudflare.com"], #challenge-form, #cf-challenge-running');
-    return (await markers.count()) > 0;
-  } catch {
-    return false;
-  }
-}
-
-// Headless Chromium is flagged as automation, which is what triggers the Cloudflare
-// interstitial. Disguise the highest-signal automation flags so a managed challenge can
-// auto-solve instead of hard-blocking. Runs in every page of the context via addInitScript.
-export function cloudflareStealthInit(): void {
-  try { Object.defineProperty(navigator, "webdriver", { get: () => false, configurable: true }); } catch {}
-  try { Object.defineProperty(navigator, "languages", { get: () => ["en-US", "en"], configurable: true }); } catch {}
-  try { Object.defineProperty(navigator, "plugins", { get: () => [{ length: 5 }], configurable: true }); } catch {}
-  try {
-    const query = navigator.permissions.query.bind(navigator.permissions);
-    // @ts-ignore
-    navigator.permissions.query = (descriptor: PermissionDescriptor) =>
-      descriptor && descriptor.name === "notifications" ? Promise.resolve("granted" as PermissionState) : query(descriptor);
-  } catch {}
-  try { if (typeof window !== "undefined" && !(window as any).chrome) (window as any).chrome = { runtime: {} }; } catch {}
-}
-
-const CHATGPT_CF_AUTOSOLVE_TIMEOUT_MS = 10_000;
-const CHATGPT_CF_AUTOSOLVE_POLL_MS = 500;
-
-// Wait for a Cloudflare challenge to clear on its own (managed challenges often auto-solve)
-// so a reload doesn't reset a solvable challenge. Returns false if it is still challenged.
-export async function waitForCloudflareChallengeToClear(
-  page: Page,
-  timeoutMs: number,
-  abortSignal?: AbortSignal,
-): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (abortSignal?.aborted) throw new DOMException("ChatGPT turn aborted", "AbortError");
-    if (!(await isCloudflareChallengePage(page))) return true;
-    await new Promise(resolve => setTimeout(resolve, CHATGPT_CF_AUTOSOLVE_POLL_MS));
-  }
-  return !(await isCloudflareChallengePage(page));
-}
 
 class ChatGptConnectorCatalogStaleError extends Error {
   constructor(
@@ -486,10 +435,7 @@ export class ChatGptSubmissionRejectionObserver {
       return;
     }
     if (response.status() === 403 && response.headers()["cf-mitigated"]?.toLowerCase() === "challenge") {
-      const error = new ChatGptWebAdapterError(
-        "ChatGPT blocked this request with a browser security check. Open ChatGPT in the launcher, complete any check shown there, then retry.",
-        { status: 403, errorType: "permission_error", code: "chatgpt_security_check", retryable: false },
-      );
+      const error = securityCheckError();
       this.checks.push(Promise.resolve(error));
       this.onRejected?.(error);
       return;
@@ -2018,7 +1964,17 @@ export class ChatGptBrowserWorker {
     return index;
   }
 
+  private operatorMode(): boolean {
+    return this.config.browserHost === "managed-chrome" && this.config.headed === true
+      && process.env.CHATGPT_WEB_OPERATOR_CONSOLE === "1";
+  }
+
   run(turn: BrowserTurn): Promise<string> {
+    if (this.operatorMode()) return operatorHandoff.run(() => this.startRun(turn));
+    return this.startRun(turn);
+  }
+
+  private startRun(turn: BrowserTurn): Promise<string> {
     if (this.activeRuns.has(turn.traceId)) {
       return Promise.reject(new Error(`Duplicate ChatGPT web browser turn: ${turn.traceId}`));
     }
@@ -2077,7 +2033,7 @@ export class ChatGptBrowserWorker {
       if (this.activeRuns.size > 0) {
         throw new Error(`ChatGPT ${name} requires all browser turns to finish`);
       }
-      return action();
+      return this.operatorMode() ? operatorHandoff.run(action) : action();
     });
     this.maintenanceTail = operation.then(() => undefined, () => undefined);
     return operation;
@@ -2179,10 +2135,8 @@ export class ChatGptBrowserWorker {
     this.browser = await chromium.launch({
       executablePath: this.config.chromeExecutablePath,
       headless: !this.config.headed,
-      args: ["--disable-blink-features=AutomationControlled"],
     });
     this.context = await this.browser.newContext({ storageState: this.config.storageStatePath });
-    await this.context.addInitScript(cloudflareStealthInit);
     this.page = await this.context.newPage();
     return this.page;
   }
@@ -2199,10 +2153,8 @@ export class ChatGptBrowserWorker {
       const browser = await chromium.launch({
         executablePath: this.config.chromeExecutablePath,
         headless: !this.config.headed,
-        args: ["--disable-blink-features=AutomationControlled"],
       });
       const context = await browser.newContext({ storageState: this.config.storageStatePath });
-      await context.addInitScript(cloudflareStealthInit);
       this.browser = browser;
       this.context = context;
       return { browser, context };
@@ -2492,6 +2444,7 @@ export class ChatGptBrowserWorker {
     page: Page,
     captureDiagnostic?: (checkpoint: string) => Promise<void>,
     abortSignal?: AbortSignal,
+    allowPassiveReadiness = false,
   ): Promise<Locator> {
     throwIfPromptAttachmentAborted(abortSignal);
     // Launcher verification refreshes its owned page before attaching Playwright so a newly added
@@ -2499,49 +2452,37 @@ export class ChatGptBrowserWorker {
     // document and made the first verification race a second SPA bootstrap. A leased turn starts on
     // about:blank and therefore still performs exactly one navigation through this same method.
     const targetUrl = chatGptNewChatUrl(this.config.useTemporaryChats);
-    let lastError: unknown = null;
-    for (let attempt = 1; attempt <= CHATGPT_CF_RECOVERY_MAX_ATTEMPTS; attempt++) {
-      if (page.url() !== targetUrl) {
-        await withBrowserTurnAbort(page.goto(targetUrl, {
-          waitUntil: "domcontentloaded",
-          timeout: 60_000,
-        }), abortSignal);
-      } else if (attempt > 1) {
-        await withBrowserTurnAbort(page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 }), abortSignal);
-      }
+    let mitigatedNavigation = false;
+    if (page.url() !== targetUrl) {
+      const response = await withBrowserTurnAbort(page.goto(targetUrl, {
+        waitUntil: "domcontentloaded",
+        timeout: 60_000,
+      }), abortSignal);
+      mitigatedNavigation = challengeNavigation(response);
       await captureDiagnostic?.("new-chat-navigation-complete");
-      // Recover from a Cloudflare "Just a moment..." interstitial before spending the full
-      // composer timeout, and only while pre-submission. Give a managed challenge time to
-      // auto-solve first so a reload doesn't reset a solvable one; reload only if it persists.
-      // A failed page read is not evidence of an expired login; the authenticated-session
-      // check below still owns login failures.
-      if (attempt < CHATGPT_CF_RECOVERY_MAX_ATTEMPTS && await isCloudflareChallengePage(page)) {
-        if (!(await waitForCloudflareChallengeToClear(page, CHATGPT_CF_AUTOSOLVE_TIMEOUT_MS, abortSignal))) {
-          await withBrowserTurnAbort(new Promise(resolve => setTimeout(resolve, CHATGPT_CF_RECOVERY_DELAY_MS)), abortSignal);
-          await captureDiagnostic?.("cloudflare-challenge-reloaded");
-          continue;
-        }
-        await captureDiagnostic?.("cloudflare-challenge-autosolved");
-      }
-      try {
-        const composer = await this.activeComposer(page, 30_000, abortSignal);
-        throwIfPromptAttachmentAborted(abortSignal);
-        await captureDiagnostic?.("composer-ready");
-        await throwIfChatGptSessionFailureAlert(page);
-        await assertAuthenticatedChatGptPage(page);
-        await assertNewChatPage(page, this.config.useTemporaryChats);
-        await captureDiagnostic?.("session-verified");
-        return composer;
-      } catch (error) {
-        lastError = error;
-        // Retry only when the page still looks like a Cloudflare challenge; otherwise rethrow
-        // the original error unchanged (no behavior change on healthy or non-challenge failures).
-        if (attempt >= CHATGPT_CF_RECOVERY_MAX_ATTEMPTS || !(await isCloudflareChallengePage(page))) throw error;
-        await withBrowserTurnAbort(new Promise(resolve => setTimeout(resolve, CHATGPT_CF_RECOVERY_DELAY_MS)), abortSignal);
-        await captureDiagnostic?.("cloudflare-challenge-reloaded");
-      }
     }
-    throw lastError instanceof Error ? lastError : new Error("ChatGPT composer is unavailable after Cloudflare challenge retries");
+    // A failed page read is not evidence of an expired login. Preserve the actual
+    // observation error; the authenticated-session check below owns login failures.
+    if (mitigatedNavigation || await challengeInterstitial(page)) {
+      // A managed check can finish in the ordinary browser. Before *any* submission,
+      // observe the ordinary editor on this same page briefly; never reload or interact.
+      // The normal authenticated/new-chat validation below must still succeed.
+      if (!allowPassiveReadiness || !this.operatorMode()) throw securityCheckError();
+      const ready = await withBrowserTurnAbort(page.locator(CHATGPT_COMPOSER_SELECTOR).filter({ visible: true })
+        .first().waitFor({ state: "visible", timeout: 2_000 }).then(() => true, () => false), abortSignal);
+      if (!ready || await challengeInterstitial(page)) throw securityCheckError();
+    }
+    const composer = await this.activeComposer(page, 30_000, abortSignal).catch(async error => {
+      if (!abortSignal?.aborted && await challengeInterstitial(page)) throw securityCheckError();
+      throw error;
+    });
+    throwIfPromptAttachmentAborted(abortSignal);
+    await captureDiagnostic?.("composer-ready");
+    await throwIfChatGptSessionFailureAlert(page);
+    await assertAuthenticatedChatGptPage(page);
+    await assertNewChatPage(page, this.config.useTemporaryChats);
+    await captureDiagnostic?.("session-verified");
+    return composer;
   }
 
   private async waitForTurnDomMutation(page: Page, timeoutMs = 50): Promise<void> {
@@ -5155,6 +5096,7 @@ export class ChatGptBrowserWorker {
             page,
             checkpoint => diagnostics.capture(page, checkpoint),
             turn.abortSignal,
+            true,
           ),
         );
       }
@@ -5826,6 +5768,14 @@ export class ChatGptBrowserWorker {
         }
         diagnosticCompleted = true;
         throw turn.abortSignal.reason;
+      }
+      // Transfer ownership, not the request: the failed turn unwinds and releases its
+      // buffers/listeners normally. No client disconnect, follow-up turn or timer re-sends it.
+      if (error instanceof ChatGptWebAdapterError && error.code === "chatgpt_security_check"
+        && this.operatorMode() && managedPage && await operatorHandoff.retain(managedPage)) {
+        managedPage = undefined;
+        error = securityCheckError(true);
+        console.info(`[chatgpt-web] operator_verification_required trace=${turn.traceId}`);
       }
       console.error(
         `[chatgpt-web] browser turn ${turn.traceId} failed:`
