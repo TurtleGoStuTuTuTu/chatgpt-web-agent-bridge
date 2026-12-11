@@ -2179,6 +2179,7 @@ export class ChatGptBrowserWorker {
     this.browser = await chromium.launch({
       executablePath: this.config.chromeExecutablePath,
       headless: !this.config.headed,
+      args: ["--disable-blink-features=AutomationControlled"],
     });
     this.context = await this.browser.newContext({ storageState: this.config.storageStatePath });
     await this.context.addInitScript(cloudflareStealthInit);
@@ -2198,6 +2199,7 @@ export class ChatGptBrowserWorker {
       const browser = await chromium.launch({
         executablePath: this.config.chromeExecutablePath,
         headless: !this.config.headed,
+        args: ["--disable-blink-features=AutomationControlled"],
       });
       const context = await browser.newContext({ storageState: this.config.storageStatePath });
       await context.addInitScript(cloudflareStealthInit);
