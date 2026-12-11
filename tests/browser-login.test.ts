@@ -55,8 +55,10 @@ test("passkey login authenticates in normal Chrome before isolated offline pipe 
     "case \"$*\" in",
     "  *--remote-debugging-pipe*) exit 0 ;;",
     "esac",
-    "printf '%s\\n' \"$$\" > \"$CODEX_LOGIN_PID_LOG\"",
+    // A complete PID file means it is already safe for the test to send SIGHUP.
     "trap 'exit 0' TERM INT HUP",
+    "printf '%s\\n' \"$$\" > \"$CODEX_LOGIN_PID_LOG.tmp\"",
+    "mv \"$CODEX_LOGIN_PID_LOG.tmp\" \"$CODEX_LOGIN_PID_LOG\"",
     "while :; do sleep 1; done",
     "",
   ].join("\n"), { mode: 0o700 });
@@ -160,8 +162,10 @@ test("passkey login trusts a clean Chrome exit even when the quit request fails"
     "case \"$*\" in",
     "  *--remote-debugging-pipe*) exit 0 ;;",
     "esac",
-    "printf '%s\\n' \"$$\" > \"$CODEX_LOGIN_PID_LOG\"",
+    // A complete PID file means it is already safe for the test to send SIGHUP.
     "trap 'exit 0' HUP",
+    "printf '%s\\n' \"$$\" > \"$CODEX_LOGIN_PID_LOG.tmp\"",
+    "mv \"$CODEX_LOGIN_PID_LOG.tmp\" \"$CODEX_LOGIN_PID_LOG\"",
     "while :; do sleep 1; done",
     "",
   ].join("\n"), { mode: 0o700 });
