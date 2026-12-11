@@ -156,9 +156,16 @@ A pinned container stays on that build until you change the tag.
 
 ## Maintainer: publish the image
 
-After merging and reviewing changes, manually run **Publish Unraid image** on
-the fork's default branch. It smoke-tests the image before publishing the
-commit tag and moving `stable`. On the first publication, the maintainer must
+After merging and reviewing changes, wait for **CI** and **Docker bridge CI**
+to pass on the default-branch push for that exact commit. Then manually run
+**Publish Unraid image** on the fork's default branch. PR checks and manual CI
+runs do not substitute for push checks. If only failed jobs were rerun and the
+gate still reports missing checks, rerun all jobs in the original push run.
+
+The release checks that the commit is still the default-branch head, builds
+and smoke-tests that commit, and checks again before moving `stable`.
+If the branch moved, wait for the new commit's push checks before dispatching
+again. On the first publication, the maintainer must
 [make the GHCR package public](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
 before an anonymous Unraid pull will work. This does not publish an Apps
 listing or deploy a container. It does not automatically run after syncing upstream.
