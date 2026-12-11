@@ -189,6 +189,34 @@ function chatUsage(response: Obj) {
   };
 }
 
+class CompatResponsesError extends Error {
+  readonly code?: string;
+  readonly retryable?: boolean;
+  readonly errorType: string;
+  readonly httpStatus: number;
+
+  constructor(failure: Obj, response?: Obj) {
+    super(typeof failure.message === "string" ? failure.message : "Browser turn failed");
+    this.code = typeof failure.code === "string" ? failure.code : undefined;
+    // Responses emits the error body in SSE, without the original HTTP status.
+    this.httpStatus = this.code === "chatgpt_security_check" ? 403 : 502;
+    this.errorType = this.code === "chatgpt_security_check" ? "permission_error"
+      : typeof failure.type === "string" && failure.type !== "error" ? failure.type : "upstream_error";
+    const retryable = response?.retryable ?? failure.retryable;
+    this.retryable = this.code === "chatgpt_security_check" ? false
+      : typeof retryable === "boolean" ? retryable : undefined;
+  }
+
+  payload() {
+    return {
+      type: this.errorType,
+      message: this.message,
+      ...(this.code !== undefined ? { code: this.code } : {}),
+      ...(this.retryable !== undefined ? { retryable: this.retryable } : {}),
+    };
+  }
+}
+
 async function consume(reader: ReadableStreamDefaultReader<Uint8Array>, options: Converted,
   onText?: (text: string) => void, onHeartbeat?: () => void) {
   let collected = "";
@@ -208,8 +236,9 @@ async function consume(reader: ReadableStreamDefaultReader<Uint8Array>, options:
     } else if (event.type === "response.heartbeat") {
       onHeartbeat?.();
     } else if (event.type === "response.failed" || event.type === "error") {
-      const failure = object(event.response) && object(event.response.error) ? event.response.error : event;
-      throw new Error(typeof failure.message === "string" ? failure.message : "Browser turn failed");
+      const response = object(event.response) ? event.response : undefined;
+      const failure = response && object(response.error) ? response.error : object(event.error) ? event.error : event;
+      throw new CompatResponsesError(failure, response);
     } else if ((event.type === "response.completed" || event.type === "response.incomplete") && object(event.response)) {
       terminal = event.response;
       if (event.type === "response.incomplete") {
@@ -269,6 +298,9 @@ export async function chatCompatRequest(req: Request, config: AppConfig, run: Ru
         ...(result.calls.length ? { tool_calls: result.calls } : {}),
       }, finish_reason: result.finish }], usage: result.usage });
     } catch (error) {
+      if (error instanceof CompatResponsesError) {
+        return Response.json({ error: error.payload() }, { status: error.httpStatus });
+      }
       return formatErrorResponse(502, "upstream_error", (error as Error).message);
     } finally {
       await reader.cancel().catch(() => {});
@@ -292,7 +324,8 @@ export async function chatCompatRequest(req: Request, config: AppConfig, run: Ru
         if (converted.includeUsage && result.usage) frame({ ...base, object: "chat.completion.chunk", choices: [], usage: result.usage });
         send("data: [DONE]\n\n");
       } catch (error) {
-        frame({ error: { type: "upstream_error", message: (error as Error).message } });
+        frame({ error: error instanceof CompatResponsesError
+          ? error.payload() : { type: "upstream_error", message: (error as Error).message } });
       } finally {
         if (!cancelled) controller.close();
         await reader.cancel().catch(() => {});
