@@ -91,11 +91,16 @@ async function waitForBrowserExit(browser: ChildProcess, timeoutMs: number): Pro
 
 const execFileAsync = promisify(execFile);
 
+type MacQuitProbe = (script: string, signal: AbortSignal) => Promise<{ stdout: string }>;
+const runMacQuitProbe: MacQuitProbe = (script, signal) =>
+  execFileAsync("osascript", ["-l", "JavaScript", "-e", script], { timeout: SYSTEM_LOGIN_STOP_TIMEOUT_MS, signal });
+
 export async function quitMacApplication(
   pid: number,
   executablePath: string,
   signal: AbortSignal,
   registrationTimeoutMs = SYSTEM_LOGIN_REGISTRATION_TIMEOUT_MS,
+  probe = runMacQuitProbe,
 ): Promise<void> {
   if (!Number.isInteger(pid) || pid < 1) throw new Error(`Invalid dedicated Chrome process id: ${pid}`);
   const script = `ObjC.import("AppKit");
@@ -112,8 +117,16 @@ app.isNil() ? (parentOf() === "${process.pid}" ? "missing" : "foreign")
   let result: string;
   for (;;) {
     signal.throwIfAborted();
-    const { stdout } = await execFileAsync("osascript", ["-l", "JavaScript", "-e", script],
-      { timeout: SYSTEM_LOGIN_STOP_TIMEOUT_MS, signal });
+    let stdout: string;
+    try {
+      ({ stdout } = await probe(script, signal));
+    } catch (error) {
+      // execFile reports a generic AbortError during an in-flight probe.
+      // Preserve the ownership loss reason, just as between probes.
+      signal.throwIfAborted();
+      throw error;
+    }
+    signal.throwIfAborted();
     result = stdout.trim();
     if (result !== "missing" || Date.now() >= deadline) break;
     await new Promise<void>((resolve, reject) => {
