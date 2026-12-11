@@ -199,6 +199,23 @@ const settleChatGptUi = (): Promise<void> => (
   new Promise(resolveSettle => setTimeout(resolveSettle, CHATGPT_UI_SETTLE_MS))
 );
 
+// Bounded recovery for a Cloudflare "Just a moment..." interstitial served instead of the
+// ChatGPT app during new-chat preparation. Reload-and-retry only while pre-submission: this
+// code path never runs after Send, so a recovery reload cannot discard submitted work. The
+// desktop launcher uses the same reload-on-challenge idea (but refuses mid-turn).
+const CHATGPT_CF_RECOVERY_DELAY_MS = 1_500;
+const CHATGPT_CF_RECOVERY_MAX_ATTEMPTS = 3;
+
+async function isCloudflareChallengePage(page: Page): Promise<boolean> {
+  try {
+    if (/just a moment/i.test(await page.title())) return true;
+    const markers = page.locator('iframe[src*="challenges.cloudflare.com"], #challenge-form, #cf-challenge-running');
+    return (await markers.count()) > 0;
+  } catch {
+    return false;
+  }
+}
+
 class ChatGptConnectorCatalogStaleError extends Error {
   constructor(
     readonly appName: string,
@@ -2443,23 +2460,44 @@ export class ChatGptBrowserWorker {
     // document and made the first verification race a second SPA bootstrap. A leased turn starts on
     // about:blank and therefore still performs exactly one navigation through this same method.
     const targetUrl = chatGptNewChatUrl(this.config.useTemporaryChats);
-    if (page.url() !== targetUrl) {
-      await withBrowserTurnAbort(page.goto(targetUrl, {
-        waitUntil: "domcontentloaded",
-        timeout: 60_000,
-      }), abortSignal);
+    let lastError: unknown = null;
+    for (let attempt = 1; attempt <= CHATGPT_CF_RECOVERY_MAX_ATTEMPTS; attempt++) {
+      if (page.url() !== targetUrl) {
+        await withBrowserTurnAbort(page.goto(targetUrl, {
+          waitUntil: "domcontentloaded",
+          timeout: 60_000,
+        }), abortSignal);
+      } else if (attempt > 1) {
+        await withBrowserTurnAbort(page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 }), abortSignal);
+      }
       await captureDiagnostic?.("new-chat-navigation-complete");
+      // Recover from a Cloudflare "Just a moment..." interstitial before spending the full
+      // composer timeout, and only while pre-submission. A failed page read is not evidence of
+      // an expired login; the authenticated-session check below still owns login failures.
+      if (attempt < CHATGPT_CF_RECOVERY_MAX_ATTEMPTS && await isCloudflareChallengePage(page)) {
+        await withBrowserTurnAbort(new Promise(resolve => setTimeout(resolve, CHATGPT_CF_RECOVERY_DELAY_MS)), abortSignal);
+        await captureDiagnostic?.("cloudflare-challenge-reloaded");
+        continue;
+      }
+      try {
+        const composer = await this.activeComposer(page, 30_000, abortSignal);
+        throwIfPromptAttachmentAborted(abortSignal);
+        await captureDiagnostic?.("composer-ready");
+        await throwIfChatGptSessionFailureAlert(page);
+        await assertAuthenticatedChatGptPage(page);
+        await assertNewChatPage(page, this.config.useTemporaryChats);
+        await captureDiagnostic?.("session-verified");
+        return composer;
+      } catch (error) {
+        lastError = error;
+        // Retry only when the page still looks like a Cloudflare challenge; otherwise rethrow
+        // the original error unchanged (no behavior change on healthy or non-challenge failures).
+        if (attempt >= CHATGPT_CF_RECOVERY_MAX_ATTEMPTS || !(await isCloudflareChallengePage(page))) throw error;
+        await withBrowserTurnAbort(new Promise(resolve => setTimeout(resolve, CHATGPT_CF_RECOVERY_DELAY_MS)), abortSignal);
+        await captureDiagnostic?.("cloudflare-challenge-reloaded");
+      }
     }
-    // A failed page read is not evidence of an expired login. Preserve the actual
-    // observation error; the authenticated-session check below owns login failures.
-    const composer = await this.activeComposer(page, 30_000, abortSignal);
-    throwIfPromptAttachmentAborted(abortSignal);
-    await captureDiagnostic?.("composer-ready");
-    await throwIfChatGptSessionFailureAlert(page);
-    await assertAuthenticatedChatGptPage(page);
-    await assertNewChatPage(page, this.config.useTemporaryChats);
-    await captureDiagnostic?.("session-verified");
-    return composer;
+    throw lastError instanceof Error ? lastError : new Error("ChatGPT composer is unavailable after Cloudflare challenge retries");
   }
 
   private async waitForTurnDomMutation(page: Page, timeoutMs = 50): Promise<void> {
