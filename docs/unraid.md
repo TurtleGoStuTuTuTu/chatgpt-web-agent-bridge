@@ -160,11 +160,14 @@ A pinned container stays on that build until you change the tag.
 
 ## Maintainer: publish the image
 
-After merging and reviewing changes, wait for **CI** and **Docker bridge CI**
-to pass on the default-branch push for that exact commit. Then manually run
-**Publish Unraid image** on the fork's default branch. PR checks and manual CI
-runs do not substitute for push checks. If only failed jobs were rerun and the
-gate still reports missing checks, rerun all jobs in the original push run.
+After merging and reviewing changes, wait for both **Docker bridge CI** jobs
+(`verify` and `linux-and-policy`) to pass on the same default-branch push attempt
+for that exact commit. Then manually run **Publish Unraid image** on the fork's
+default branch. The Unraid image is Linux-only; this gate does not wait for
+macOS or Windows. Desktop CI and packaging checks still run separately.
+PR checks and manual CI runs do not substitute for push checks. If only failed
+jobs were rerun and the gate still reports missing checks, rerun all jobs in
+the original Docker bridge push run.
 
 The release checks that the commit is still the default-branch head, builds
 and smoke-tests that commit, and checks again before moving `stable`.

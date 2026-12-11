@@ -1,16 +1,10 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Keep this list in sync with GitHub's required jobs. A successful workflow
-// can still have skipped jobs; all named jobs must have run and passed.
+// Stable is the Linux container, not a desktop release. Keep the required jobs
+// here in sync with Docker bridge CI, which has no desktop-runner dependency.
 const required = {
-  "ci.yml": [
-    "verify (macos-26)",
-    "verify (ubuntu-latest)",
-    "verify (windows-latest)",
-    "actionlint",
-  ],
-  "docker-bridge-ci.yml": ["verify"],
+  "docker-bridge-ci.yml": ["verify", "linux-and-policy"],
 };
 
 function assert(condition, message) {

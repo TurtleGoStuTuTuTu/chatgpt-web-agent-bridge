@@ -39,3 +39,26 @@ jobs:
       - name: Test operator console using an isolated Docker peer and local fixture
         timeout-minutes: 3
         run: sh deploy/operator-smoke.sh chatgpt-web-bridge:ci
+
+  linux-and-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+      - run: bun install --frozen-lockfile
+      # The bridge suite imports the Electron host in its ownership fixtures.
+      - run: bun install --frozen-lockfile
+        working-directory: launcher
+      - name: Run the Linux bridge test suite
+        run: bun run test
+      - name: Exercise the image release policy with offline fixtures
+        run: node --test .github/scripts/verify-stable-release.test.mjs
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - name: Lint GitHub Actions
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.8 -config-file .github/actionlint.yaml .github/workflows/*.yml
