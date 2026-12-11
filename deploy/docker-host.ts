@@ -5,6 +5,7 @@ import { TurnBroker, closeTurnBrokers } from "../src/adapters/chatgpt-web/turn-b
 import { connectTunnel, stopTunnel, waitForTunnelReady } from "../src/tunnel";
 import { dockerHarnessOptions, withDockerHarness } from "./docker-harness";
 import { startServer } from "../src/server";
+import { dockerBrowserSettings, dockerLoginAction } from "./operator-settings";
 import { gatewayRequest } from "./gateway";
 
 function configForContainer() {
@@ -13,23 +14,34 @@ function configForContainer() {
     || existing.browserInteractionMode !== "automatic") {
     throw new Error("Use a fresh Docker-only appdata directory; do not mount a desktop launcher config");
   }
-  return { ...existing, chromeExecutablePath: "/app/deploy/chromium.sh", headed: true };
+  return { ...existing, chromeExecutablePath: "/app/deploy/chromium.sh", headed: dockerBrowserSettings(process.env).headed };
+}
+
+async function interactiveLogin(config: ReturnType<typeof configForContainer>) {
+  const result = await loginToChatGpt(config);
+  saveConfig({ ...config, solAvailable: result.solAvailable,
+    extraHighAvailable: result.extraHighAvailable, proAvailable: result.proAvailable });
+  console.log("Verified browser login and saved account capabilities.");
 }
 
 if (import.meta.main) {
-  const config = configForContainer();
+  let config = configForContainer();
   if (process.argv.includes("--login")) {
-    const result = await loginToChatGpt(config);
-    saveConfig({ ...config, solAvailable: result.solAvailable,
-      extraHighAvailable: result.extraHighAvailable, proAvailable: result.proAvailable });
-    console.log("Verified browser login and saved account capabilities.");
+    await interactiveLogin(config);
   } else {
     const compatToken = process.env.CHATGPT_WEB_COMPAT_TOKEN ?? "";
     const codexToken = process.env.CHATGPT_WEB_CODEX_TOKEN || undefined;
     if (compatToken.length < 32 || (codexToken !== undefined && (codexToken.length < 32 || codexToken === compatToken))) {
       throw new Error("Set a random compatibility token of 32+ characters; optional Codex token must be equally strong and different.");
     }
-    if (!existsSync(getConfigPath()) || !browserLoginStateExists(config)) {
+    const login = dockerLoginAction(dockerBrowserSettings(process.env).consoleEnabled,
+      existsSync(getConfigPath()), existsSync(config.storageStatePath), browserLoginStateExists(config));
+    if (login === "bootstrap") {
+      console.info("First-run sign-in: open the private operator console, sign in, then quit the dedicated Chromium window. The API stays offline until login is verified.");
+      await interactiveLogin(config);
+      config = configForContainer();
+    }
+    if (login === "stop" || !browserLoginStateExists(config)) {
       throw new Error("Complete interactive browser sign-in before starting the API service.");
     }
     const harness = dockerHarnessOptions(process.env, codexToken);
