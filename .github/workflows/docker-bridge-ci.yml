@@ -49,6 +49,9 @@ jobs:
         with:
           bun-version: 1.4.0
       - run: bun install --frozen-lockfile
+      # The bridge suite imports the Electron host in its ownership fixtures.
+      - run: bun install --frozen-lockfile
+        working-directory: launcher
       - name: Run the Linux bridge test suite
         run: bun run test
       - name: Exercise the image release policy with offline fixtures
