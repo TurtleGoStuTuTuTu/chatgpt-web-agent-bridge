@@ -17,12 +17,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
+      actions: read
       contents: read
       packages: write
+    env:
+      RELEASE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Verify this commit's required push checks
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node .github/scripts/verify-stable-release.mjs
       - name: Build and smoke-test the image
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
@@ -36,11 +46,15 @@ jobs:
       - name: Publish commit and stable tags
         env:
           GHCR_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          node .github/scripts/verify-stable-release.mjs
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
           docker push "${image}:${GITHUB_SHA}"
+          # A newer commit may have arrived while building or uploading.
+          node .github/scripts/verify-stable-release.mjs
           docker tag "${image}:${GITHUB_SHA}" "${image}:stable"
           docker push "${image}:stable"
           printf 'Published %s and %s.\n' "${image}:${GITHUB_SHA}" "${image}:stable" >> "$GITHUB_STEP_SUMMARY"
