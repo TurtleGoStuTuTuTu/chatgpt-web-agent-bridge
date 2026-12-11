@@ -2,13 +2,15 @@ name: Docker bridge CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: docker-bridge-${{ github.event.pull_request.number || github.ref }}
+  group: docker-bridge-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -25,6 +27,9 @@ jobs:
       - run: bun run typecheck
       - run: bun test tests/docker-gateway.test.ts tests/chat-completions-compat.test.ts tests/tailscale-serve.test.ts
       - run: docker build --tag chatgpt-web-bridge:ci .
+      - name: Exercise legacy VNC credentials using an offline login fixture
+        timeout-minutes: 3
+        run: sh deploy/legacy-vnc-smoke.sh chatgpt-web-bridge:ci
       - name: Start Chromium in the unprivileged container
         timeout-minutes: 3
         run: |

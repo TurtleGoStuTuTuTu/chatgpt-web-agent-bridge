@@ -1455,10 +1455,9 @@ class ChatGptBrowserDiagnostics {
   }
 
   finish(status: "completed" | "failed"): void {
-    try { this.history.finish(status); }
-    catch (error) {
+    void this.history.finish(status).catch(error => {
       console.warn(`[chatgpt-web] browser diagnostic retention failed trace=${this.traceId}: ${String(error)}`);
-    }
+    });
   }
 
   async capture(page: Page, checkpoint: string, error?: unknown): Promise<void> {
@@ -1466,8 +1465,19 @@ class ChatGptBrowserDiagnostics {
       this.history.start();
       const sequence = String(++this.sequence).padStart(2, "0");
       const stem = `${sequence}-${browserDiagnosticCheckpoint(checkpoint)}`;
-      const includeScreenshot = process.env.CODEX_CHATGPT_WEB_BROWSER_DIAGNOSTICS === "1";
+      const mode = process.env.CODEX_CHATGPT_WEB_BROWSER_DIAGNOSTICS;
+      const includeScreenshot = mode === "1";
       const failed = /turn-failed|response-stalled|capability-inspection-failed/.test(checkpoint);
+      const anomalous = error !== undefined || failed
+        || /(?:failed|missing|stale|fault|send-disabled)(?:-|$)/.test(checkpoint);
+      if (!anomalous && !includeScreenshot && mode !== "structural") {
+        // Don't query the renderer just to record that an already-observed stage ran.
+        atomicWriteFile(join(this.directory, `${stem}.json`), JSON.stringify({
+          version: 2, capturedAt: new Date().toISOString(), traceId: this.traceId, checkpoint,
+        }) + "\n");
+        console.info(`[chatgpt-web] browser diagnostic trace=${this.traceId} checkpoint=${stem} path=${this.directory}`);
+        return;
+      }
       const [screenshotResult, stateResult, structureResult, interactionResult, variantsResult] = await Promise.allSettled([
         includeScreenshot
           ? page.screenshot({ animations: "disabled", caret: "hide", timeout: 5_000, type: "png" })
