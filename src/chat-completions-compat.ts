@@ -218,8 +218,9 @@ class CompatResponsesError extends Error {
 }
 
 async function consume(reader: ReadableStreamDefaultReader<Uint8Array>, options: Converted,
-  onText?: (text: string) => void, onHeartbeat?: () => void) {
-  let collected = "";
+  onText?: (text: string) => Promise<void>, onHeartbeat?: () => Promise<void>) {
+  // Only nonstream replies and tool envelopes need the assembled text at EOF.
+  const collected: string[] | undefined = options.enabled || !onText ? [] : undefined;
   const commentaryItems = new Set<string>();
   let terminal: Obj | undefined;
   let finish = "stop";
@@ -231,10 +232,10 @@ async function consume(reader: ReadableStreamDefaultReader<Uint8Array>, options:
       // OpenAI Chat Completions has no Responses commentary message phase.
       // Do not splice progress messages or the Codex-only MCP warning into the final answer.
       if (typeof event.item_id === "string" && commentaryItems.has(event.item_id)) continue;
-      collected += event.delta;
-      if (!options.enabled) onText?.(event.delta);
+      if (collected) collected.push(event.delta);
+      else if (onText) await onText(event.delta);
     } else if (event.type === "response.heartbeat") {
-      onHeartbeat?.();
+      if (onHeartbeat) await onHeartbeat();
     } else if (event.type === "response.failed" || event.type === "error") {
       const response = object(event.response) ? event.response : undefined;
       const failure = response && object(response.error) ? response.error : object(event.error) ? event.error : event;
@@ -250,7 +251,7 @@ async function consume(reader: ReadableStreamDefaultReader<Uint8Array>, options:
     }
   }
   requireValue(terminal, "Browser stream closed without a terminal event");
-  const result = decodeAnswer(collected, options);
+  const result = decodeAnswer(collected?.join("") ?? "", options);
   return { ...result, finish: result.calls.length ? "tool_calls" : finish, usage: chatUsage(terminal) };
 }
 
@@ -307,36 +308,39 @@ export async function chatCompatRequest(req: Request, config: AppConfig, run: Ru
     }
   }
   const encoder = new TextEncoder();
-  let cancelled = false;
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const send = (data: string) => { if (!cancelled) controller.enqueue(encoder.encode(data)); };
-      const frame = (value: unknown) => send(`data: ${JSON.stringify(value)}\n\n`);
-      const chunk = (delta: Obj, finish: string | null = null) => frame({
-        ...base, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }],
-      });
-      try {
-        chunk({ role: "assistant" });
-        const result = await consume(reader, converted, text => chunk({ content: text }), () => send(": keepalive\n\n"));
-        if (converted.enabled && result.text) chunk({ content: result.text });
-        result.calls.forEach((call, index) => chunk({ tool_calls: [{ index, ...call }] }));
-        chunk({}, result.finish);
-        if (converted.includeUsage && result.usage) frame({ ...base, object: "chat.completion.chunk", choices: [], usage: result.usage });
-        send("data: [DONE]\n\n");
-      } catch (error) {
-        frame({ error: error instanceof CompatResponsesError
-          ? error.payload() : { type: "upstream_error", message: (error as Error).message } });
-      } finally {
-        if (!cancelled) controller.close();
-        await reader.cancel().catch(() => {});
-      }
-    },
-    cancel(reason) {
-      cancelled = true;
-      return reader.cancel(reason);
-    },
+  // The readable side has zero high-water mark. A write waits for a downstream
+  // read, so a paused client cannot make the translator queue an entire answer.
+  const pipe = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = pipe.writable.getWriter();
+  const send = (data: string) => writer.write(encoder.encode(data));
+  const frame = (value: unknown) => send(`data: ${JSON.stringify(value)}\n\n`);
+  const chunk = (delta: Obj, finish: string | null = null) => frame({
+    ...base, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }],
   });
-  return new Response(stream, { headers: {
+  // Cancellation must also wake an in-flight upstream read when no token is arriving.
+  void writer.closed.catch(reason => reader.cancel(reason).catch(() => {}));
+  void (async () => {
+    try {
+      await chunk({ role: "assistant" });
+      const result = await consume(reader, converted, text => chunk({ content: text }), () => send(": keepalive\n\n"));
+      if (converted.enabled && result.text) await chunk({ content: result.text });
+      for (const [index, call] of result.calls.entries()) await chunk({ tool_calls: [{ index, ...call }] });
+      await chunk({}, result.finish);
+      if (converted.includeUsage && result.usage) {
+        await frame({ ...base, object: "chat.completion.chunk", choices: [], usage: result.usage });
+      }
+      await send("data: [DONE]\n\n");
+    } catch (error) {
+      await frame({ error: error instanceof CompatResponsesError
+        ? error.payload() : { type: "upstream_error", message: (error as Error).message } }).catch(() => {});
+    } finally {
+      // Closing the client response must not depend on upstream cancellation completing.
+      void reader.cancel().catch(() => {});
+      await writer.close().catch(() => {});
+      writer.releaseLock();
+    }
+  })();
+  return new Response(pipe.readable, { headers: {
     "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no",
   } });
 }
