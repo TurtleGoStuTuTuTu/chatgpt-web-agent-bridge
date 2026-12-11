@@ -142,3 +142,29 @@ test("compatibility omits Responses commentary without contaminating the final J
     if (stream) expect(body).toContain("data: [DONE]");
   }
 });
+
+test("confirmed browser security check propagates across compatibility clients without signaling success", async () => {
+  const message = "ChatGPT requires human verification. Open the browser console to check the page.";
+  const run = fakeRun("", () => ({
+    name: "mock-browser",
+    async runTurn(_parsed, _incoming, emit) {
+      emit({
+        type: "error", status: 403, errorType: "permission_error", code: "chatgpt_security_check",
+        retryable: false, message,
+      });
+    },
+  }));
+  const error = { type: "permission_error", code: "chatgpt_security_check", retryable: false, message };
+  const nonstream = await chatCompatRequest(request(prompt), config, run, token);
+  expect(nonstream.status).toBe(403);
+  expect(await nonstream.json()).toEqual({ error });
+
+  const streamed = await chatCompatRequest(request({ ...prompt, stream: true }), config, run, token);
+  // Streaming HTTP headers were already sent before the browser failed.
+  expect(streamed.status).toBe(200);
+  const sse = await streamed.text();
+  const frames = sse.split("\n\n").filter(frame => frame.startsWith("data: ") && frame !== "data: [DONE]");
+  expect(frames.map(frame => JSON.parse(frame.slice(6))).at(-1)).toEqual({ error });
+  expect(sse).not.toContain("data: [DONE]");
+  expect(sse).not.toContain('"finish_reason":"stop"');
+});

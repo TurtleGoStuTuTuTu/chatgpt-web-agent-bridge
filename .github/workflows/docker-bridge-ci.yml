@@ -25,10 +25,15 @@ jobs:
       - run: bun run typecheck
       - run: bun test tests/docker-gateway.test.ts tests/chat-completions-compat.test.ts tests/tailscale-serve.test.ts
       - run: docker build --tag chatgpt-web-bridge:ci .
+      - name: Exercise legacy VNC credentials using an offline login fixture
+        timeout-minutes: 3
+        run: sh deploy/legacy-vnc-smoke.sh chatgpt-web-bridge:ci
       - name: Start Chromium in the unprivileged container
         timeout-minutes: 3
         run: |
-          sh deploy/legacy-vnc-smoke.sh chatgpt-web-bridge:ci
           docker run --rm --init --network none --cap-drop ALL --security-opt no-new-privileges:true \
             --shm-size 1g --env DEBUG=pw:browser --entrypoint xvfb-run chatgpt-web-bridge:ci \
             -a bun /app/deploy/docker-smoke.ts
+      - name: Test operator console using an isolated Docker peer and local fixture
+        timeout-minutes: 3
+        run: sh deploy/operator-smoke.sh chatgpt-web-bridge:ci
