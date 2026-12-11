@@ -252,6 +252,39 @@ test("passkey login ignores a Continue that arrives after the sign-in deadline",
   }
 });
 
+test("an in-flight macOS quit probe preserves the reason ownership ended", async () => {
+  const ownership = new AbortController();
+  const reason = new Error("Chrome exited");
+  let probes = 0;
+  const outcome = quitMacApplication(process.pid, process.execPath, ownership.signal, 10_000,
+    async (_script, signal) => {
+      probes += 1;
+      expect(signal).toBe(ownership.signal);
+      ownership.abort(reason);
+      throw new DOMException("The operation was aborted", "AbortError");
+    });
+  await expect(outcome).rejects.toBe(reason);
+  expect(probes).toBe(1);
+});
+
+test("the macOS quit probe does not report success after losing ownership", async () => {
+  const ownership = new AbortController();
+  const reason = new Error("Chrome exited");
+  const outcome = quitMacApplication(process.pid, process.execPath, ownership.signal, 10_000,
+    async () => {
+      ownership.abort(reason);
+      return { stdout: "requested" };
+    });
+  await expect(outcome).rejects.toBe(reason);
+});
+
+test("the macOS quit probe preserves native failures when ownership is unchanged", async () => {
+  const reason = new Error("osascript failed");
+  const outcome = quitMacApplication(process.pid, process.execPath, new AbortController().signal, 10_000,
+    async () => { throw reason; });
+  await expect(outcome).rejects.toBe(reason);
+});
+
 test("macOS quit request stops retrying once ownership of the process ends", async () => {
   if (process.platform !== "darwin") return;
   const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
