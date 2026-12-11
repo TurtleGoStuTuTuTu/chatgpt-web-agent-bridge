@@ -28,7 +28,9 @@ function fixture(options = {}) {
     }
     if (path.endsWith("/jobs")) {
       assert.deepEqual(search, { per_page: "100" });
-      const jobs = path.includes("/runs/2/") ? [job("verify")] : (options.ciJobs ?? ciJobs.map(job));
+      const [, runId, attempt] = /\/runs\/(\d+)\/attempts\/(\d+)\/jobs$/.exec(path);
+      const selectedJobs = Number(runId) === 2 ? [job("verify")] : (options.ciJobs ?? ciJobs.map(job));
+      const jobs = selectedJobs.map(item => ({ head_sha: spec.sha, run_id: Number(runId), run_attempt: Number(attempt), ...item }));
       return { jobs, total_count: jobs.length };
     }
     const id = Number(path.split("/").at(-1));
@@ -52,6 +54,9 @@ for (const [name, options, message] of [
   ["newest run pending despite an earlier success", { ciRuns: [run(3, { status: "queued", conclusion: null }), run(1)] }, /push run has not passed/],
   ["newest run failed despite an earlier success", { dockerRuns: [run(2), run(4, { conclusion: "failure" })] }, /push run has not passed/],
   ["successful run skipped a required job", { ciJobs: ciJobs.map(name => name === "actionlint" ? { ...job(name), conclusion: "skipped" } : job(name)) }, /required job "actionlint" did not pass/],
+  ["successful job from another commit", { ciJobs: ciJobs.map(name => name === "actionlint" ? { ...job(name), head_sha: "b".repeat(40) } : job(name)) }, /required job "actionlint" did not pass/],
+  ["successful job from another run", { ciJobs: ciJobs.map(name => name === "actionlint" ? { ...job(name), run_id: 99 } : job(name)) }, /required job "actionlint" did not pass/],
+  ["successful job from an older attempt", { ciJobs: ciJobs.map(name => name === "actionlint" ? { ...job(name), run_attempt: 0 } : job(name)) }, /required job "actionlint" did not pass/],
   ["incomplete jobs on a rerun", { ciJobs: [job("actionlint")] }, /rerun all jobs/],
   ["default branch changed", { defaultBranch: "new-main" }, /current default branch/],
   ["head already moved", { stale: true }, /no longer the head/],

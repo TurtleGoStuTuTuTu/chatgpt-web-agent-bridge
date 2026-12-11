@@ -40,7 +40,7 @@ and made the GitHub package public. If the image is not available yet, use the
    appdata and tokens, and skip browser login if its session still works. Do not
    run two containers against the same profile. The template uses UID/GID
    `1000:1000`; use the same user as your existing profile or keep using Compose.
-2. For a fresh install, prepare appdata and start the temporary browser:
+2. For a fresh install, choose either the [private operator console](#private-operator-console) (no temporary container) or the temporary browser below. With the console, create the appdata directory for `1000:1000` with mode `0700`, then skip to step 3. For the temporary browser:
 
    ```sh
    (
@@ -104,6 +104,18 @@ and made the GitHub package public. If the image is not available yet, use the
    try a real prompt. Remote clients still need [private Tailscale HTTPS or
    SSH](#tailscale-https-optional). To sign in again, stop the running bridge
    before running the temporary browser command, then start it from the Docker tab.
+
+## Private operator console
+
+Use this optional console when you want to see the **actual Chromium tab** the bridge uses. It is off by default: ordinary installations keep their existing browser mode, concurrency and ports. The console is not a CAPTCHA solver, does not change Chromium’s identity, and cannot lift account restrictions or rate limits.
+
+1. On Docker Engine **28+**, edit the native template (Advanced View). Set **Private operator console** to `1` and **Headless Chromium** to `0`. Set **Operator password** to a new value from `openssl rand -hex 32`. This password controls the signed-in account: use a password manager and never give it to Hermes, OpenCode or Codex. Existing templates may need the variables and WebUI URL added manually; keep your current appdata and tokens.
+2. Append `--publish=127.0.0.1:17843:17843` to **Extra Parameters**, preserving the existing restrictions and API mapping. Set **WebUI** to `http://127.0.0.1:17843/vnc.html`. Do not use host networking, a LAN-wide port mapping, or export the raw VNC/Chromium debugging ports. For Compose, keep the password in a private environment file and run `docker compose -f compose.yaml -f compose.operator.yaml up -d chatgpt-web-bridge`.
+3. From the **device running your browser**, open a private SSH forward: `ssh -N -L 127.0.0.1:17843:127.0.0.1:17843 USER@UNRAID`. Leave it open. In Unraid, click the container icon → **WebUI**, or open `http://127.0.0.1:17843/vnc.html`. Sign in as **operator** using the separate password and click **Connect**. On iPhone use an SSH client that supports local port forwarding, or use a separately secured private HTTPS reverse proxy with WebSocket support and preserved Host/Origin. The loopback URL is on the **client**, not the Unraid LAN IP. Do not expose the console through the agents’ gateway, Tailscale Funnel, or a public proxy. Use TLS on any non-loopback route.
+4. **First login:** on fresh appdata the API stays offline while you sign into the dedicated Chromium window. Once the ChatGPT composer appears, quit **Chromium** via its menu (not the container). Wait for `Verified browser login and saved account capabilities.` followed by the gateway listening message. An existing verified setup skips this step. Partial or invalid sign-in state is not silently overwritten; use the existing one-time login procedure with the bridge stopped.
+5. **Verification during a turn:** the bridge may briefly observe whether a new, not-yet-used page becomes ready naturally. If verification is still required, it returns `chatgpt_security_check` instead of retrying. In console mode it keeps the affected managed turn’s tab open. Inspect it and complete any challenge yourself. **Close that Chromium tab**, not just the noVNC viewer, to release the hold. No pending turn is replayed on close; inspect any prior actions before starting a new request. A backend security check may not display a clickable challenge. If the site does not permit access, stop and use another supported provider; do not force submission.
+
+A single human controls the whole display. Console mode allows only one managed browser operation at a time and does not queue other callers. A busy request returns `operator_console_busy` without submission. Disable the console and remove the port mapping to restore normal concurrency. A running browser console is as sensitive as sitting in front of the signed-in machine; keep its appdata and Unraid template backups private.
 
 ## Update an existing Unraid container
 

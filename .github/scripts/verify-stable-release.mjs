@@ -37,6 +37,7 @@ export async function verifyStableRelease(get, { repository, branch, sha }) {
   }
   await verifyHead();
   const checks = [];
+  const verifiedRuns = [];
   for (const [workflow, jobNames] of Object.entries(required)) {
     const filters = { head_sha: sha, branch, event: "push", per_page: "100" };
     const result = await get(`${repo}/actions/workflows/${workflow}/runs`, filters);
@@ -58,14 +59,18 @@ export async function verifyStableRelease(get, { repository, branch, sha }) {
       `${workflow}: incomplete workflow-job data`);
     for (const name of jobNames) {
       const matching = attempt.jobs.filter(job => job?.name === name);
-      assert(matching.length === 1 && green(matching[0]),
+      assert(matching.length === 1 && green(matching[0]) && matching[0].head_sha === sha
+        && matching[0].run_id === latest.id && matching[0].run_attempt === latest.run_attempt,
         `${workflow}: required job "${name}" did not pass on this attempt (rerun all jobs)`);
     }
+    verifiedRuns.push({ workflow, runPath, latest });
+    checks.push(`${workflow} #${latest.run_number} (attempt ${latest.run_attempt})`);
+  }
+  for (const { workflow, runPath, latest } of verifiedRuns) {
     const current = await get(runPath);
-    assert(green(current) && current.run_attempt === latest.run_attempt
+    assert(green(current) && current.id === latest.id && current.run_attempt === latest.run_attempt
       && current.head_sha === sha && current.head_branch === branch && current.event === "push",
     `${workflow}: run changed during verification`);
-    checks.push(`${workflow} #${latest.run_number} (attempt ${latest.run_attempt})`);
   }
   await verifyHead();
   return checks;

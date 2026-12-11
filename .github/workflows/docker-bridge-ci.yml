@@ -33,3 +33,6 @@ jobs:
           docker run --rm --init --network none --cap-drop ALL --security-opt no-new-privileges:true \
             --shm-size 1g --env DEBUG=pw:browser --entrypoint xvfb-run chatgpt-web-bridge:ci \
             -a bun /app/deploy/docker-smoke.ts
+      - name: Test operator console using an isolated Docker peer and local fixture
+        timeout-minutes: 3
+        run: sh deploy/operator-smoke.sh chatgpt-web-bridge:ci
