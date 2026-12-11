@@ -216,6 +216,41 @@ async function isCloudflareChallengePage(page: Page): Promise<boolean> {
   }
 }
 
+// Headless Chromium is flagged as automation, which is what triggers the Cloudflare
+// interstitial. Disguise the highest-signal automation flags so a managed challenge can
+// auto-solve instead of hard-blocking. Runs in every page of the context via addInitScript.
+export function cloudflareStealthInit(): void {
+  try { Object.defineProperty(navigator, "webdriver", { get: () => false, configurable: true }); } catch {}
+  try { Object.defineProperty(navigator, "languages", { get: () => ["en-US", "en"], configurable: true }); } catch {}
+  try { Object.defineProperty(navigator, "plugins", { get: () => [{ length: 5 }], configurable: true }); } catch {}
+  try {
+    const query = navigator.permissions.query.bind(navigator.permissions);
+    // @ts-ignore
+    navigator.permissions.query = (descriptor: PermissionDescriptor) =>
+      descriptor && descriptor.name === "notifications" ? Promise.resolve("granted" as PermissionState) : query(descriptor);
+  } catch {}
+  try { if (typeof window !== "undefined" && !(window as any).chrome) (window as any).chrome = { runtime: {} }; } catch {}
+}
+
+const CHATGPT_CF_AUTOSOLVE_TIMEOUT_MS = 10_000;
+const CHATGPT_CF_AUTOSOLVE_POLL_MS = 500;
+
+// Wait for a Cloudflare challenge to clear on its own (managed challenges often auto-solve)
+// so a reload doesn't reset a solvable challenge. Returns false if it is still challenged.
+export async function waitForCloudflareChallengeToClear(
+  page: Page,
+  timeoutMs: number,
+  abortSignal?: AbortSignal,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (abortSignal?.aborted) throw new DOMException("ChatGPT turn aborted", "AbortError");
+    if (!(await isCloudflareChallengePage(page))) return true;
+    await new Promise(resolve => setTimeout(resolve, CHATGPT_CF_AUTOSOLVE_POLL_MS));
+  }
+  return !(await isCloudflareChallengePage(page));
+}
+
 class ChatGptConnectorCatalogStaleError extends Error {
   constructor(
     readonly appName: string,
@@ -2146,6 +2181,7 @@ export class ChatGptBrowserWorker {
       headless: !this.config.headed,
     });
     this.context = await this.browser.newContext({ storageState: this.config.storageStatePath });
+    await this.context.addInitScript(cloudflareStealthInit);
     this.page = await this.context.newPage();
     return this.page;
   }
@@ -2164,6 +2200,7 @@ export class ChatGptBrowserWorker {
         headless: !this.config.headed,
       });
       const context = await browser.newContext({ storageState: this.config.storageStatePath });
+      await context.addInitScript(cloudflareStealthInit);
       this.browser = browser;
       this.context = context;
       return { browser, context };
@@ -2472,12 +2509,17 @@ export class ChatGptBrowserWorker {
       }
       await captureDiagnostic?.("new-chat-navigation-complete");
       // Recover from a Cloudflare "Just a moment..." interstitial before spending the full
-      // composer timeout, and only while pre-submission. A failed page read is not evidence of
-      // an expired login; the authenticated-session check below still owns login failures.
+      // composer timeout, and only while pre-submission. Give a managed challenge time to
+      // auto-solve first so a reload doesn't reset a solvable one; reload only if it persists.
+      // A failed page read is not evidence of an expired login; the authenticated-session
+      // check below still owns login failures.
       if (attempt < CHATGPT_CF_RECOVERY_MAX_ATTEMPTS && await isCloudflareChallengePage(page)) {
-        await withBrowserTurnAbort(new Promise(resolve => setTimeout(resolve, CHATGPT_CF_RECOVERY_DELAY_MS)), abortSignal);
-        await captureDiagnostic?.("cloudflare-challenge-reloaded");
-        continue;
+        if (!(await waitForCloudflareChallengeToClear(page, CHATGPT_CF_AUTOSOLVE_TIMEOUT_MS, abortSignal))) {
+          await withBrowserTurnAbort(new Promise(resolve => setTimeout(resolve, CHATGPT_CF_RECOVERY_DELAY_MS)), abortSignal);
+          await captureDiagnostic?.("cloudflare-challenge-reloaded");
+          continue;
+        }
+        await captureDiagnostic?.("cloudflare-challenge-autosolved");
       }
       try {
         const composer = await this.activeComposer(page, 30_000, abortSignal);
