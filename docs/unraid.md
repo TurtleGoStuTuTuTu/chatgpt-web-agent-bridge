@@ -25,7 +25,17 @@ on the same L2 network. Check your Docker version; on older engines put
 the host behind appropriate firewall or network isolation before enabling
 the temporary VNC service. See [Docker's publishing documentation](https://docs.docker.com/engine/network/port-publishing/).
 
-See the README's [Docker image environment variables](../README.md#docker-image-environment-variables) for supported container, Compose, and host helper settings.
+The native serving template includes all supported Docker serving variables.
+On Unraid, open **Docker → chatgpt-web-bridge → Edit** and switch to **Advanced View**
+for browser diagnostics, home paths, the operator console and the Codex MCP
+harness. Leave both home paths at `/data`; change **Appdata** to move persistent
+files. For a short diagnostic capture, use `structural` for detailed JSON
+without screenshots or `1` to include PNGs; return it to `0` afterward.
+
+The legacy `VNC_PASSWORD` is only for the temporary `login` container; it has
+no effect in the serving template. The runtime key is a private file, not a
+variable. See the [Docker variable reference](../README.md#docker-image-environment-variables)
+for these and Compose, host-helper and relay settings.
 
 ## Quick install: native Unraid template
 
